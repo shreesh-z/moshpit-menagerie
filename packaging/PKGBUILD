@@ -1,0 +1,58 @@
+# Maintainer: shreesh-z <shreesh-z@users.noreply.github.com>
+#
+# AUR-style package for moshpit-menagerie. Before publishing, tag a release (v$pkgver) and
+# run `updpkgsums`.
+#
+# ffglitch (ffgac / ffedit / fflive) is NOT packaged: it is not free to redistribute here.
+# Users download it from https://ffglitch.org and run
+#   moshpit-menagerie config set ffglitch_dir /path/to/ffglitch
+
+pkgname=moshpit-menagerie
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Datamoshing toolkit: ffmpeg + ffglitch + numpy, with an optional Qt GUI'
+arch=('any')
+url='https://github.com/shreesh-z/moshpit-menagerie'
+license=('GPL-3.0-or-later')
+depends=(
+  'python'
+  'python-numpy'
+  'python-rich'
+  'python-typer'
+  'python-tomli-w'
+  'ffmpeg'
+)
+makedepends=('python-build' 'python-installer' 'python-hatchling')
+optdepends=(
+  'python-pyside6: the GUI (moshpit-menagerie-gui)'
+  'python-mpv: video preview in the GUI'
+  'mpv: video preview in the GUI (libmpv)'
+  'nvidia-utils: GPU detection (nvidia-smi) for NVDEC/NVENC'
+  'cuda: CUDA for torch / OpenCV GPU optical flow'
+  'python-pytorch-cuda: flow_warp on CUDA, RAFT optical flow'
+  'python-opencv-cuda: NVIDIA optical flow (NVOF) and CUDA Farneback'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # replace with `updpkgsums`
+
+build() {
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  # the test suite needs ffmpeg and (for some tests) ffglitch and a GPU; it skips what is missing
+  # python -m pytest -q
+  :
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 packaging/moshpit-menagerie.desktop \
+    "$pkgdir/usr/share/applications/moshpit-menagerie.desktop"
+  install -Dm644 packaging/moshpit-menagerie.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/moshpit-menagerie.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

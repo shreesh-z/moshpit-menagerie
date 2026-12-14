@@ -1,0 +1,35 @@
+site_name: moshpit-menagerie
+site_description: A FOSS datamoshing toolkit (ffmpeg + ffglitch + numpy, optional Qt GUI)
+docs_dir: docs
+theme:
+  name: material
+  palette:
+    scheme: slate
+    primary: deep purple
+    accent: pink
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+hooks:
+  - scripts/mkdocs_hooks.py
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+nav:
+  - Home: index.md
+  - Concepts: concepts.md
+  - "@modes"
+  - Recipes cookbook: cookbook.md
+  - Randomizers: randomizers.md
+  - The GUI: gui.md
+  - Hardware:
+      - GPU notes: gpu.md
+      - Optical flow and transfer: flow-notes.md
+  - Under the hood:
+      - ffglitch notes: ffglitch-notes.md
+      - Bitstream notes: bitstream-notes.md
+  - Troubleshooting: troubleshooting.md

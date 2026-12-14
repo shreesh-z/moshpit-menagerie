@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "moshpit-menagerie"
+version = "0.1.0"
+description = "A FOSS datamoshing toolkit: ffmpeg + ffglitch + numpy, with an optional Qt GUI."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=1.26",
+    "rich>=13",
+    "tomli-w>=1.0",
+    "typer>=0.12",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.7", "python-mpv>=1.0"]
+# On Arch the system `python-opencv-cuda` package is usually the better choice
+# (pip wheels of opencv-python are built WITHOUT CUDA). See docs/gpu.md.
+gpu-cuda = ["opencv-python>=4.9"]
+gpu-torch = ["torch>=2.3"]
+dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.5", "mypy>=1.10", "mkdocs-material>=9.5"]
+
+[project.scripts]
+moshpit-menagerie = "moshpit_menagerie.cli:app"
+moshpit-menagerie-gui = "moshpit_menagerie.gui.launcher:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/moshpit_menagerie"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "ffglitch: needs ffgac/ffedit from a configured ffglitch directory",
+    "gpu: needs a working GPU (NVIDIA CUDA unless stated otherwise)",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["torch", "torchvision", "torchvision.*", "cv2", "mpv"]  # optional GPU extras, probed at runtime
+ignore_missing_imports = true

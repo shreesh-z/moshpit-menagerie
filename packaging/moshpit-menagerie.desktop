@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Moshpit Menagerie
+GenericName=Datamoshing toolkit
+Comment=Break video compression on purpose: classic, motion-vector and transfer datamoshing
+Exec=moshpit-menagerie-gui %f
+Icon=moshpit-menagerie
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;
+Keywords=datamosh;glitch;video;ffmpeg;ffglitch;
+StartupWMClass=moshpit-menagerie-gui
