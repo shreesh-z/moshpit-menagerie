@@ -6,7 +6,7 @@ Every change to the recipe (a slider, a region dragged on the timeline, a new st
 300 ms timer.  When it fires, the recipe is rendered on the 480p proxy in a background job
 (``core/preview.py``: cached, so undoing an edit is instant) and the result appears as "B" next
 to the unglitched proxy "A".  Older previews still running are cancelled: the latest edit wins.
-"Render full" is always an explicit action and renders the original resolution.
+"Export" is always an explicit action and renders the original resolution.
 
 The window never blocks: slow work is a job (see ``jobs.py``), problems go to the status line
 and the job queue rather than into modal dialogs.
@@ -36,7 +36,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QDockWidget,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -45,6 +44,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QTabWidget,
     QToolBar,
     QToolButton,
     QVBoxLayout,
@@ -81,6 +81,7 @@ from moshpit_menagerie.gui.mutate_view import MutateView
 from moshpit_menagerie.gui.naming import display_name, region_count, step_summary
 from moshpit_menagerie.gui.output_section import OutputSection
 from moshpit_menagerie.gui.param_form import ParamForm
+from moshpit_menagerie.gui.partner_picker import PartnerPicker
 from moshpit_menagerie.gui.player import PlayerPanel
 from moshpit_menagerie.gui.settings import PAGES, SettingsWindow
 from moshpit_menagerie.gui.sizing import initial_size, splitter_sizes
@@ -192,7 +193,11 @@ class MainWindow(QMainWindow):
         open_button.clicked.connect(self.open_dialog)
         left = QWidget()
         left.setObjectName("panel")
-        box = QVBoxLayout(left)
+        self.left_box = QVBoxLayout(left)
+        self.left_box.setContentsMargins(0, 0, 0, 0)
+        bin_part = QWidget()
+        bin_part.setObjectName("panel")
+        box = QVBoxLayout(bin_part)
         title = QLabel("Media")
         title.setObjectName("title")
         box.addWidget(title)
@@ -208,9 +213,9 @@ class MainWindow(QMainWindow):
 
         self.picker = ModePicker(lambda: self.usable_categories())
         self.step_list = StepList()
-        self.steps_label = QLabel("STEPS")
+        self.steps_label = QLabel("EFFECTS")
         self.steps_label.setObjectName("section")
-        self.step_hint = QLabel("No steps yet. Add one, or roll the dice (D).")
+        self.step_hint = QLabel("No effects yet. Add a mosh effect, or roll the dice (D).")
         self.step_hint.setObjectName("hint")
         self.step_hint.setWordWrap(True)
         self.up_button = self._icon_button("arrow-up", "Move the step up")
@@ -227,8 +232,9 @@ class MainWindow(QMainWindow):
             steps_head.addWidget(button)
         self.form = ParamForm()
 
+        self.partner_picker = PartnerPicker()
+        self.partner_box = self.partner_picker.combo
         self.output = OutputSection()
-        self.partner_box = self.output.partner_box
         self.seed_box = self.output.seed_box
         self.codec_box = self.output.codec_box
         self.quality_box = self.output.quality_box
@@ -237,26 +243,30 @@ class MainWindow(QMainWindow):
         self.output.change_button.clicked.connect(self.choose_output)
         self._refresh_partners()
 
-        self.render_button = QPushButton("Render full  (R)")
+        self.render_button = QPushButton("Export  (R)")
         self.render_button.setObjectName("primary")
+        self.render_button.setToolTip(
+            "Write the finished video, at the original resolution, to a file.\n"
+            "The preview you see is already rendered; this does not re-render it."
+        )
         self.render_button.clicked.connect(self.render_full)
         self.output_name = QLabel("")
         self.output_name.setObjectName("caption")
         self.output_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # The whole editing part scrolls as ONE region (no list or form has its own scrollbar);
-        # the heading and the Render button stay in view.
+        # The recipe (partner clip, effects, parameters) scrolls as ONE region and gets all the
+        # spare height; the small Output section and the Export button stay pinned below it.
         body = QWidget()
         body.setObjectName("panelBody")
         bbox = QVBoxLayout(body)
         bbox.setContentsMargins(0, 0, SPACE_S, 0)
         bbox.setSpacing(SPACE_M)
+        bbox.addWidget(self.partner_picker)
         bbox.addWidget(self.picker)
         bbox.addLayout(steps_head)
         bbox.addWidget(self.step_list)
         bbox.addWidget(self.step_hint)
         bbox.addWidget(self.form)
-        bbox.addWidget(self.output)
         bbox.addStretch(1)
         scroll = QScrollArea()
         scroll.setObjectName("panelScroll")
@@ -270,7 +280,7 @@ class MainWindow(QMainWindow):
         right.setObjectName("panel")
         right.setMinimumWidth(400)
         rbox = QVBoxLayout(right)
-        heading = QLabel("Recipe")
+        heading = QLabel("Moshing Recipe")
         heading.setObjectName("title")
         self.overflow = QToolButton()
         self.overflow.setObjectName("overflow")
@@ -283,6 +293,7 @@ class MainWindow(QMainWindow):
         head.addWidget(self.overflow)
         rbox.addLayout(head)
         rbox.addWidget(scroll, 1)
+        rbox.addWidget(self.output)
         rbox.addWidget(self.render_button)
         rbox.addWidget(self.output_name)
 
@@ -298,28 +309,24 @@ class MainWindow(QMainWindow):
         self.splitter = splitter
         self.setCentralWidget(splitter)
 
+        # Jobs and Log share a small tabbed area under the media bin (one column for "what I
+        # have" and "what is happening"), separated from the bin by a draggable thin splitter.
         self.jobs_panel = JobsPanel(self.jobs, lambda: self.prefs.reduce_motion)
         self.job_table = self.jobs_panel.table
         self.log_panel = LogPanel()
-        self.jobs_dock = self._dock("Jobs", "jobsDock", self.jobs_panel)
-        self.log_dock = self._dock("Log", "logDock", self.log_panel)
-        self.tabifyDockWidget(self.jobs_dock, self.log_dock)  # one dock area, two tabs
-        self.jobs_dock.raise_()
-        self.resizeDocks([self.jobs_dock], [190], Qt.Orientation.Vertical)
-
-    def _dock(self, title: str, name: str, widget: QWidget) -> QDockWidget:
-        dock = QDockWidget(title)
-        dock.setObjectName(name)
-        dock.setWidget(widget)
-        # Closable is what enables View > Jobs / Log (the title-bar button is hidden by the QSS)
-        dock.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetMovable
-            | QDockWidget.DockWidgetFeature.DockWidgetClosable
-        )
-        dock.setTitleBarWidget(QWidget())  # the tab names the dock; a title bar would cost 34 px
-        dock.setMinimumHeight(0)
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
-        return dock
+        self.bottom_tabs = QTabWidget()
+        self.bottom_tabs.setObjectName("bottomTabs")
+        self.bottom_tabs.setDocumentMode(True)
+        self.bottom_tabs.addTab(self.jobs_panel, "Jobs")
+        self.bottom_tabs.addTab(self.log_panel, "Log")
+        self.bottom_tabs.setMinimumHeight(0)
+        self.left_split = ThinSplitter(Qt.Orientation.Vertical)
+        self.left_split.setChildrenCollapsible(False)
+        self.left_split.addWidget(bin_part)
+        self.left_split.addWidget(self.bottom_tabs)
+        self.left_split.setStretchFactor(0, 3)
+        self.left_split.setStretchFactor(1, 2)
+        self.left_box.addWidget(self.left_split)
 
     @staticmethod
     def _icon_button(icon_name: str, tip: str) -> QToolButton:
@@ -412,7 +419,7 @@ class MainWindow(QMainWindow):
         self._action(play, "Show / hide &partner clip", self.player.toggle_partner, "P")
 
         recipe = bar.addMenu("&Recipe")
-        self.render_action = self._action(recipe, "&Render full", self.render_full, "R")
+        self.render_action = self._action(recipe, "&Export", self.render_full, "R")
         self.dice_action = self._action(
             recipe, "Roll the &dice", lambda: self.run_randomizer("dice"), "D", icon="dice-5"
         )
@@ -436,8 +443,12 @@ class MainWindow(QMainWindow):
             )
             action.setChecked(self.prefs.theme == name)
             group.addAction(action)
-        view.addAction(self.jobs_dock.toggleViewAction())
-        view.addAction(self.log_dock.toggleViewAction())
+        self.jobs_tab_action = self._action(
+            view, "Jobs", lambda: self.show_bottom_tab(self.jobs_panel)
+        )
+        self.log_tab_action = self._action(
+            view, "Log", lambda: self.show_bottom_tab(self.log_panel)
+        )
         view.addSeparator()
         self.motion_action = self._action(view, "Reduce motion", self._toggle_motion, "", True)
         self.motion_action.setChecked(self.prefs.reduce_motion)
@@ -543,6 +554,7 @@ class MainWindow(QMainWindow):
         self.picker.randomChosen.connect(self.run_randomizer)
         self.step_list.currentRowChanged.connect(self.select_step)
         self.partner_box.currentIndexChanged.connect(self._partner_chosen)
+        self.partner_picker.filesDropped.connect(self.partner_dropped)
         self.form.changed.connect(self.on_params_changed)
         self.form.regionsEdited.connect(lambda regions: self.timeline.set_regions(regions))
         self.timeline.regionsChanged.connect(self.on_timeline_regions)
@@ -656,12 +668,16 @@ class MainWindow(QMainWindow):
         sizes = self.ui_state.get_ints("splitter")
         if len(sizes) == self.splitter.count() and all(size > 0 for size in sizes):
             self.splitter.setSizes(sizes)
+        left = self.ui_state.get_ints("left_splitter")
+        if len(left) == self.left_split.count() and all(size > 0 for size in left):
+            self.left_split.setSizes(left)
 
     def save_ui_state(self) -> None:
         """Remember the layout (called when the window closes)."""
         self.ui_state.set_bytes("geometry", self.saveGeometry())
         self.ui_state.set_bytes("window_state", self.saveState())
         self.ui_state.set_ints("splitter", self.splitter.sizes())
+        self.ui_state.set_ints("left_splitter", self.left_split.sizes())
         self.ui_state.save()
 
     def set_status(self, text: str, kind: str = "info") -> None:
@@ -759,15 +775,42 @@ class MainWindow(QMainWindow):
         return changed
 
     def _partner_chosen(self) -> None:
-        """The Partner clip box changed: a selected step that still lacks its partner gets it."""
-        row = self.step_list.currentRow()
-        if 0 <= row < len(self.steps):
-            step = self.steps[row]
-            if self._fill_partner(step.mode, step.params):
-                self.select_step(row)  # redraws the form with the new path
-                self.schedule_preview()
-                return
-        self.update_partner_view()
+        """The Partner clip box changed: every step that still lacks its partner gets it."""
+        filled = any(
+            [self._fill_partner(step.mode, step.params) for step in self.steps]
+        )  # all steps
+        if filled:
+            self.select_step(self.step_list.currentRow())  # redraws the form with the new path
+            self.step_list.update_rows(self._step_rows())
+            self._record("Set partner clip")
+        self.refresh_partner_need()
+        if filled:
+            self.schedule_preview()
+        else:
+            self.update_partner_view()
+
+    def steps_missing_partner(self) -> list[str]:
+        """Display names of the steps whose partner-clip parameter is still empty."""
+        waiting = []
+        for step in self.steps:
+            if any(not step.params.get(name) for name in self._file_params(step.mode)):
+                waiting.append(display_name(step.mode))
+        return waiting
+
+    def refresh_partner_need(self) -> None:
+        """Accent the Partner clip box while some step is waiting for its second clip."""
+        self.partner_picker.set_needed(self.steps_missing_partner())
+
+    def partner_dropped(self, paths: list[Path]) -> None:
+        """Videos dropped on the Partner clip box: add them to the bin, use the first one."""
+        for path in paths:
+            self.media.add_file(path)
+        if paths:
+            self.use_as_partner(paths[0].expanduser().resolve())
+
+    def show_bottom_tab(self, panel: QWidget) -> None:
+        """View > Jobs / Log: raise that tab under the media bin."""
+        self.bottom_tabs.setCurrentWidget(panel)
 
     def _open_many(self, paths: list[Path]) -> None:
         for path in paths:
@@ -1092,6 +1135,7 @@ class MainWindow(QMainWindow):
             self.select_step(-1)
         self._refresh_step_controls()
         self._refresh_output()
+        self.refresh_partner_need()
 
     def _refresh_step_controls(self) -> None:
         """Enable the step buttons that make sense for the selection; show the empty hint."""
@@ -1102,7 +1146,7 @@ class MainWindow(QMainWindow):
         self.down_button.setEnabled(0 <= row < count - 1)
         self.duplicate_button.setEnabled(row >= 0)
         self.remove_button.setEnabled(row >= 0)
-        self.steps_label.setText(f"STEPS ({count})" if count else "STEPS")
+        self.steps_label.setText(f"EFFECTS ({count})" if count else "EFFECTS")
 
     def select_step(self, row: int) -> None:
         if not 0 <= row < len(self.steps):
@@ -1122,6 +1166,7 @@ class MainWindow(QMainWindow):
             self.steps[row].params = self.form.values()
             self.step_list.update_rows(self._step_rows())
             self._refresh_output()
+            self.refresh_partner_need()
             self._record()
             self.timeline.set_regions(regions_of(self.steps[row]))
             self.update_partner_view()
@@ -1160,6 +1205,15 @@ class MainWindow(QMainWindow):
             self._types["B"] = None
             self.player.set_sources(self.plain_video, None, show="A")
             self.set_status("No steps yet: showing the original.", "info")
+            return
+        waiting = self.steps_missing_partner()
+        if waiting:  # never render a step that has no second clip: it would only fail
+            self._gen += 1  # a preview that is still running is out of date
+            self.set_status(
+                f"Preview paused: {', '.join(dict.fromkeys(waiting))} needs a partner clip "
+                "(top of the recipe).",
+                "error",
+            )
             return
         try:
             recipe = self.current_recipe(fast=True)
@@ -1368,7 +1422,15 @@ class MainWindow(QMainWindow):
     def render_full(self) -> None:
         """Render at full quality in a job (never automatic: R or the button)."""
         if self.source is None or not self.steps:
-            self.set_status("Nothing to render yet: open a clip and add a step.", "error")
+            self.set_status("Nothing to export yet: open a clip and add a mosh effect.", "error")
+            return
+        waiting = self.steps_missing_partner()
+        if waiting:
+            self.set_status(
+                f"Cannot export: {', '.join(dict.fromkeys(waiting))} needs a partner clip "
+                "(top of the recipe).",
+                "error",
+            )
             return
         out = self.default_output()
 

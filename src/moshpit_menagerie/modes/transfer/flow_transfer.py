@@ -1,10 +1,11 @@
 """flow_transfer: borrow *optical-flow* motion from any video and apply it to the target.
 
 What it looks like
-    Like ``transfer``, but cleaner and more physical: the motion comes from what actually
-    moved on screen, not from whatever vectors an encoder happened to pick, so it works
-    for any source (phone footage, screen recordings) and there are no stray vectors in
-    flat areas.
+    The target is moved by the motion of another video, measured from what actually moved
+    on screen rather than from the vectors an encoder happened to pick. It works with any
+    source (phone footage, screen recordings) and leaves no stray vectors in flat areas.
+    ``transfer`` (Vector transfer in the GUI) is the same idea using the source's own
+    motion vectors.
 
 Why it happens
     Dense optical flow is computed between consecutive source frames, average-pooled to

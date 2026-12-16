@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QGuiApplication, QMouseEvent  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QDropEvent, QGuiApplication, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
 from moshpit_menagerie.cli import app as cli_app  # noqa: E402
@@ -23,6 +23,8 @@ from moshpit_menagerie.core.recipe import Recipe  # noqa: E402
 from moshpit_menagerie.gui import app as gui_app  # noqa: E402
 from moshpit_menagerie.gui.app import MainWindow  # noqa: E402
 from moshpit_menagerie.gui.jobs import JobState  # noqa: E402
+from moshpit_menagerie.gui.naming import display_name  # noqa: E402
+from moshpit_menagerie.gui.step_chooser import StepChooser  # noqa: E402
 from moshpit_menagerie.gui.theme import Prefs  # noqa: E402
 from moshpit_menagerie.modes.base import get_mode  # noqa: E402
 
@@ -215,7 +217,7 @@ def test_problems_go_to_the_status_line_never_into_a_modal(
     window.render_full()  # no clip yet
     assert (
         window.status_label.property("kind") == "error"
-        and "Nothing to render" in window.status_label.text()
+        and "Nothing to export" in window.status_label.text()
     )
     window.copy_cli()
     window.save_recipe_dialog()
@@ -223,20 +225,15 @@ def test_problems_go_to_the_status_line_never_into_a_modal(
     window.run_randomizer("dice")
     assert "Open a clip first" in window.status_label.text()
     load(window, qtbot, clip_a)
-    window.add_step("transfer")  # needs source=...: the preview fails, politely
+    window.add_step("transfer")  # needs a source clip: the preview waits instead of failing
     qtbot.waitUntil(
         lambda: (
             window.status_label.property("kind") == "error"
-            and "source=PATH" in window.status_label.text()
+            and "needs a partner clip" in window.status_label.text()
         ),
         timeout=LONG,
     )
-    failed = [j for j in window.jobs.jobs if j.state is JobState.FAILED]
-    assert failed and "source=PATH" in failed[-1].error
-    app = QApplication.instance()
-    assert not [
-        w for w in app.topLevelWidgets() if isinstance(w, QMessageBox | QDialog) and w.isVisible()
-    ]  # type: ignore[union-attr]
+    assert not [j for j in window.jobs.jobs if j.kind == "preview"]
 
 
 def test_a_broken_param_value_is_reported_while_previewing(
@@ -304,7 +301,7 @@ def test_shortcuts_are_registered_as_specified(window: MainWindow) -> None:
         a.text().replace("&", ""): a.shortcut().toString() for a in window.actions() if a.shortcut()
     }
     expected = {"Open video...": "Ctrl+O", "Play / pause": "Space", "Step back one frame": "Left",
-                "Step forward one frame": "Right", "Render full": "R", "Roll the dice": "D",
+                "Step forward one frame": "Right", "Export": "R", "Roll the dice": "D",
                 "Mutate...": "M", "Toggle A / B": "B"}  # fmt: skip
     for name, keys in expected.items():
         assert shortcuts[name] == keys, name
@@ -749,17 +746,20 @@ def test_removing_the_loaded_clip_empties_the_player_and_timeline(
 # --------------------------------------------------- phase E: docks, status bar, log
 
 
-def test_jobs_and_log_are_tabbed_docks_with_view_toggles(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
-    assert window.tabifiedDockWidgets(window.jobs_dock) == [window.log_dock]
+def test_jobs_and_log_are_tabs_under_the_media_bin_with_view_toggles(
+    window: MainWindow,
+    qtbot,  # type: ignore[no-untyped-def]
+) -> None:
+    tabs = window.bottom_tabs
+    assert [tabs.tabText(i) for i in range(tabs.count())] == ["Jobs", "Log"]
+    assert window.left_split.widget(1) is tabs  # below the bin, inside the left panel
     view = next(a.menu() for a in window.menuBar().actions() if a.text() == "&View")
     texts = [a.text() for a in view.actions()]
     assert "Jobs" in texts and "Log" in texts
-    toggle = window.jobs_dock.toggleViewAction()
-    assert toggle.isCheckable() and toggle.isChecked()  # the Jobs tab is the visible one
-    window.jobs_dock.hide()
-    assert not toggle.isChecked()
-    toggle.trigger()  # View > Jobs brings it back
-    assert toggle.isChecked() and not window.jobs_dock.isHidden()
+    window.log_tab_action.trigger()  # View > Log raises that tab
+    assert tabs.currentWidget() is window.log_panel
+    window.jobs_tab_action.trigger()
+    assert tabs.currentWidget() is window.jobs_panel
 
 
 def test_log_panel_shows_runner_commands_and_is_capped(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
@@ -829,3 +829,96 @@ def test_status_bar_indicators(window: MainWindow, qtbot, monkeypatch) -> None: 
 def test_hidden_background_jobs_do_not_count_as_work_at_exit(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
     qtbot.waitUntil(lambda: not window.jobs.active(), timeout=20000)
     assert window.work_done() == ()  # the GPU detection job is not "work"
+
+
+# ------------------------------------------------ partner clip box and plain-word labels
+
+
+def test_box_lights_up_while_a_step_needs_a_partner(
+    window: MainWindow,
+    clip_a: Path,
+    clip_b: Path,
+    qtbot,  # type: ignore[no-untyped-def]
+) -> None:
+    load(window, qtbot, clip_a)
+    window.media.add_file(clip_b)
+    picker = window.partner_picker
+    assert picker.property("needed") is False and picker.hint.isHidden()
+    window.add_step("bloom")  # needs nothing
+    assert picker.property("needed") is False
+    window.add_step("cross_mosh")  # needs clip_b and there is no partner yet
+    assert picker.property("needed") is True and not picker.hint.isHidden()
+    assert "Cross mosh" in picker.hint.text()
+    window.partner_box.setCurrentIndex(window.partner_box.findData(str(clip_b.resolve())))
+    assert picker.property("needed") is False and picker.hint.isHidden()
+
+
+def test_choosing_a_partner_fills_every_step_that_needs_one(
+    window: MainWindow,
+    clip_a: Path,
+    clip_b: Path,
+    qtbot,  # type: ignore[no-untyped-def]
+) -> None:
+    load(window, qtbot, clip_a)
+    window.media.add_file(clip_b)
+    window.add_step("cross_mosh")
+    window.add_step("bloom")
+    window.add_step("splice_swap")
+    window.step_list.setCurrentRow(1)  # the selected step needs nothing: all are still filled
+    window.partner_box.setCurrentIndex(window.partner_box.findData(str(clip_b.resolve())))
+    filled = {s.mode: s.params.get("clip_b") for s in window.steps if "clip_b" in s.params}
+    assert filled and all(v == str(clip_b.resolve()) for v in filled.values())
+    assert window.steps_missing_partner() == []
+
+
+def test_preview_and_export_wait_for_the_partner(
+    window: MainWindow,
+    clip_a: Path,
+    qtbot,  # type: ignore[no-untyped-def]
+) -> None:
+    load(window, qtbot, clip_a)
+    window.add_step("cross_mosh")
+    window.request_preview()
+    assert "Preview paused" in window.status_label.text() and not window.jobs.active("preview")
+    window.render_full()
+    assert "Cannot export" in window.status_label.text()
+    assert not window.jobs.active("render")
+
+
+def test_dropping_a_video_on_the_box_makes_it_the_partner(
+    window: MainWindow,
+    clip_a: Path,
+    clip_b: Path,
+    qtbot,  # type: ignore[no-untyped-def]
+) -> None:
+    load(window, qtbot, clip_a)
+    window.add_step("cross_mosh")
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(clip_b))])
+    drop = QDropEvent(
+        QPointF(5, 5), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )  # fmt: skip
+    window.partner_picker.dropEvent(drop)
+    assert window.partner_picker.acceptDrops() and drop.isAccepted()
+    assert window.partner_box.currentData() == str(clip_b.resolve())
+    assert window.steps[0].params["clip_b"] == str(clip_b.resolve())
+    assert window.source == clip_a.resolve()  # the main clip is untouched
+
+
+def test_transfer_modes_are_named_and_ordered_clearly(qtbot) -> None:  # type: ignore[no-untyped-def]
+    assert display_name("transfer") == "Vector transfer"
+    assert display_name("flow_transfer") == "Optical flow transfer"
+    assert display_name("flow_warp") == "Flow warp"
+    chooser = StepChooser(lambda: ("classic", "vector", "transfer"))
+    qtbot.addWidget(chooser)
+    chooser.populate()
+    shown = [m for m in chooser.visible_modes() if m in ("transfer", "flow_transfer", "flow_warp")]
+    assert shown == ["transfer", "flow_transfer", "flow_warp"]
+    chooser.search.setText("vector")  # the new name is searchable
+    assert "transfer" in chooser.visible_modes()
+
+
+def test_buttons_use_plain_words(window: MainWindow) -> None:
+    assert window.picker.add.text() == "Add mosh effect"
+    assert window.render_button.text().startswith("Export")

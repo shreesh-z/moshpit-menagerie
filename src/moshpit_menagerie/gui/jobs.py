@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 )
 
 from moshpit_menagerie.core.runner import Cancelled, RunnerError
+from moshpit_menagerie.gui.icons import set_icon
 from moshpit_menagerie.gui.theme import active_palette
 
 log = logging.getLogger("moshpit_menagerie.gui.jobs")
@@ -263,7 +264,10 @@ class JobManager(QObject):
 BACKGROUND_KINDS = frozenset({"inspect"})  # thumbnails and cache checks: noise unless asked for
 COLUMNS = ("Job", "Progress", "Status", "Time", "")
 PROGRESS_COL, STATUS_COL, TIME_COL, BUTTON_COL = 1, 2, 3, 4
-BAR_HEIGHT = 24
+BAR_HEIGHT = 16
+ROW_HEIGHT = 34
+# Compact widths (px): the queue lives under the media bin, so it must fit a narrow panel.
+JOB_W, STATUS_W, TIME_W = 60, 68, 38
 STATE_ROLE = Qt.ItemDataRole.UserRole
 
 
@@ -285,6 +289,11 @@ def time_text(job: Job, now: float | None = None) -> str:
     left = job.eta(now)
     text = format_duration(spent)
     return f"{text} · ~{format_duration(left)} left" if left is not None else text
+
+
+def elapsed_text(job: Job, now: float | None = None) -> str:
+    """Elapsed time only (the compact Time column); the ETA is in the cell's tooltip."""
+    return format_duration(job.elapsed(now))
 
 
 def state_message(job: Job) -> str:
@@ -320,18 +329,18 @@ class StatusDelegate(QStyledItemDelegate):
         font.setPointSizeF(max(font.pointSizeF() - 1, 7))
         font.setBold(True)
         painter.setFont(font)
-        width = painter.fontMetrics().horizontalAdvance(state) + 18
+        width = painter.fontMetrics().horizontalAdvance(state) + 12
         rect = QRectF(option.rect)
-        chip = QRectF(rect.left() + 6, rect.center().y() - 11, width, 22)
+        chip = QRectF(rect.left() + 4, rect.center().y() - 9, width, 18)
         fill = QColor(colour)
         fill.setAlpha(38)
         painter.setBrush(fill)
         painter.setPen(QPen(colour, 1))
-        painter.drawRoundedRect(chip, 11, 11)
+        painter.drawRoundedRect(chip, 9, 9)
         painter.setPen(colour)
         painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, state)
         message = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
-        if message:
+        if message and rect.right() - chip.right() > 60:  # else it is in the tooltip
             plain = QFont(option.font)
             plain.setPointSizeF(max(plain.pointSizeF() - 1, 7))
             painter.setFont(plain)
@@ -405,24 +414,25 @@ class JobTable(QTableWidget):
         self._show_background = False
         self.setHorizontalHeaderLabels(list(COLUMNS))
         header = self.horizontalHeader()
-        # Job, Progress and Status share all the width left over by the fixed columns, so the
-        # bar and the text grow and shrink with the window.
-        for column in (0, PROGRESS_COL, STATUS_COL):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        for column in (TIME_COL, BUTTON_COL):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        # The bar takes whatever the compact fixed columns leave over; the header row is hidden
+        # (the columns explain themselves) to save a line of height.
+        header.setSectionResizeMode(PROGRESS_COL, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((0, JOB_W), (STATUS_COL, STATUS_W), (TIME_COL, TIME_W)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.setColumnWidth(column, width)
+        header.setSectionResizeMode(BUTTON_COL, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(False)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        header.setMinimumSectionSize(90)
+        header.setVisible(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header.setMinimumSectionSize(24)
         self.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.verticalHeader().setVisible(False)
-        self.verticalHeader().setDefaultSectionSize(56)
+        self.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         # Tab must not walk through cells: only a visible Cancel / Open folder button is a stop.
         self.setTabKeyNavigation(False)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.setMinimumHeight(64)  # the dock may be dragged small; rows scroll
+        self.setMinimumHeight(48)  # the panel may be dragged small; rows scroll
         self.setItemDelegateForColumn(STATUS_COL, StatusDelegate(self))
         self._clock = QTimer(self)  # refreshes elapsed times while something runs
         self._clock.setInterval(1000)
@@ -534,13 +544,13 @@ class JobTable(QTableWidget):
         box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         layout = QHBoxLayout(box)
         layout.setContentsMargins(2, 2, 2, 2)
-        cancel = QPushButton("Cancel")
-        cancel.setObjectName("danger")
+        layout.setSpacing(2)
+        cancel = self._icon_button("x", "Cancel this job", "danger")
         cancel.clicked.connect(lambda: self.manager.cancel(job))
-        folder = QPushButton("Open folder")
+        folder = self._icon_button("folder-open", "Open the output folder")
         folder.setVisible(False)
         folder.clicked.connect(lambda: self._open_folder(job))
-        details = QPushButton("Details")
+        details = self._icon_button("info", "Show the error and the command")
         details.setVisible(False)
         details.clicked.connect(lambda: self.show_details(job))
         for button in (cancel, folder, details):
@@ -549,6 +559,18 @@ class JobTable(QTableWidget):
         box.setProperty("folder", folder)
         box.setProperty("details", details)
         return box
+
+    @staticmethod
+    def _icon_button(icon_name: str, tip: str, name: str = "") -> QPushButton:
+        """A small icon-only button for the row (the tooltip is also its accessible name)."""
+        button = QPushButton()
+        set_icon(button, icon_name)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        button.setFixedSize(26, 26)
+        if name:
+            button.setObjectName(name)
+        return button
 
     @staticmethod
     def _open_folder(job: Job) -> None:
@@ -591,7 +613,8 @@ class JobTable(QTableWidget):
             status.setToolTip(job.error or message or state.value)
         clock = self.item(row, TIME_COL)
         if clock is not None:
-            clock.setText(time_text(job))
+            clock.setText(elapsed_text(job))
+            clock.setToolTip(time_text(job))
         buttons = self.cellWidget(row, BUTTON_COL)
         assert buttons is not None
         cancel, folder = buttons.property("cancel"), buttons.property("folder")
@@ -614,7 +637,8 @@ class JobTable(QTableWidget):
                 row = self._row(job)
                 item = self.item(row, TIME_COL) if row is not None else None
                 if item is not None:
-                    item.setText(time_text(job))
+                    item.setText(elapsed_text(job))
+                    item.setToolTip(time_text(job))
 
 
 class JobsPanel(QWidget):
@@ -623,7 +647,7 @@ class JobsPanel(QWidget):
     def __init__(self, manager: JobManager, reduce_motion: Callable[[], bool]) -> None:
         super().__init__()
         self.table = JobTable(manager, reduce_motion)
-        self.background = QCheckBox("Show background tasks")
+        self.background = QCheckBox("Background tasks")
         self.background.setToolTip("Thumbnails and cache checks (hidden by default)")
         self.clear_button = QPushButton("Clear finished")
         self.clear_button.setObjectName("flat")

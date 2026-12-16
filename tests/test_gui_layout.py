@@ -86,12 +86,11 @@ def test_recipe_panel_scrolls_as_one_region_without_overlaps(
 def test_settings_rows_share_one_aligned_column(window: MainWindow) -> None:
     left_edges = {
         w.mapTo(window, w.rect().topLeft()).x()
-        for w in (window.partner_box, window.seed_box, window.codec_box, window.quality_box)
+        for w in (window.seed_box, window.codec_box, window.quality_box)
     }
-    assert len(left_edges) == 1  # Partner clip, Seed, Codec and Quality fields line up
+    assert len(left_edges) == 1  # Seed, Codec and Quality fields line up
     right_edges = {
-        w.mapTo(window, w.rect().topRight()).x()
-        for w in (window.partner_box, window.codec_box, window.quality_box)
+        w.mapTo(window, w.rect().topRight()).x() for w in (window.codec_box, window.quality_box)
     }
     assert len(right_edges) == 1
 
@@ -113,7 +112,7 @@ def test_progress_bars_have_a_fixed_height_and_status_is_separate(
     qtbot.waitUntil(lambda: job.state.finished, timeout=5000)
     qtbot.waitUntil(lambda: table.state_text(0) == "done", timeout=5000)  # the GUI update is queued
     bar = table.progress_bar(0)
-    assert isinstance(bar, QProgressBar) and bar.height() == 24
+    assert isinstance(bar, QProgressBar) and bar.height() == 16
 
 
 def _job_table(window: MainWindow, qtbot, width: int):  # type: ignore[no-untyped-def]
@@ -139,7 +138,7 @@ def test_job_columns_fill_the_table_and_the_bar_follows(
     columns = [table.columnWidth(c) for c in range(table.columnCount())]
     assert sum(columns) >= table.viewport().width() - 2  # no empty strip beside the last column
     assert not table.horizontalScrollBar().isVisible()
-    assert abs(columns[0] - columns[1]) <= 2 and abs(columns[1] - columns[2]) <= 2
+    assert columns[1] > columns[0] and columns[1] > columns[2]  # the bar takes the spare width
     bar = table.progress_bar(0)
     assert bar.width() >= columns[1] - 16  # the bar uses its whole cell
 

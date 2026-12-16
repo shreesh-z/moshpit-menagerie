@@ -1,4 +1,4 @@
-"""Mode picker: an "Add step" button that opens the searchable chooser, and a "Random" menu.
+"""Mode picker: an "Add mosh effect" button that opens the searchable chooser, and a "Random" menu.
 
 The randomizers (dice, Markov, logistic, predator-prey, mutate) never render directly; they
 produce recipes, so they live in a menu next to the button instead of pretending to be modes.
@@ -41,9 +41,9 @@ class ModePicker(QWidget):
 
     def __init__(self, usable: Callable[[], tuple[str, ...]] = lambda: CATEGORIES) -> None:
         super().__init__()
-        self.add = QPushButton("Add step")
+        self.add = QPushButton("Add mosh effect")
         set_icon(self.add, "plus")
-        self.add.setToolTip("Choose a mode to add as the next step")
+        self.add.setToolTip("Choose a datamosh effect to add to the recipe")
         self.random = QToolButton()
         self.random.setText("Random")
         set_icon(self.random, "dice-5")
@@ -68,5 +68,5 @@ class ModePicker(QWidget):
         layout.addWidget(self.random)
 
     def open_chooser(self) -> None:
-        """Show the searchable mode list under the Add step button."""
+        """Show the searchable mode list under the Add mosh effect button."""
         self.chooser.open_below(self.add)

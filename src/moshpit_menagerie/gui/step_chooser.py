@@ -1,4 +1,4 @@
-"""The "Add step" popup: a search box over the modes, grouped by category.
+"""The "Add mosh effect" popup: a search box over the modes, grouped by category.
 
 Each row shows the mode's display name and the one-line "what it looks like" text from its
 docstring.  Modes whose family cannot run here (vector and transfer modes need ffedit) are
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from moshpit_menagerie.gui.naming import display_name, looks_like
+from moshpit_menagerie.gui.naming import display_name, list_position, looks_like
 from moshpit_menagerie.gui.theme import active_palette
 from moshpit_menagerie.modes.base import all_modes
 
@@ -173,12 +173,16 @@ class StepChooser(QFrame):
         for category in CATEGORIES:
             ranked = []
             for mode in all_modes():
-                rank = name_rank(needle, mode.name) if mode.category == category else None
+                rank = (
+                    name_rank(needle, display_name(mode.name).lower())
+                    if mode.category == category
+                    else None
+                )
                 if rank is not None:
                     ranked.append((rank, mode))
             if not ranked:
                 continue
-            ranked.sort(key=lambda pair: pair[0])  # stable: keeps registry order within a rank
+            ranked.sort(key=lambda pair: (pair[0], list_position(pair[1].name)))
             header = QListWidgetItem(category.capitalize())
             header.setData(HEADER_ROLE, True)
             header.setFlags(Qt.ItemFlag.NoItemFlags)

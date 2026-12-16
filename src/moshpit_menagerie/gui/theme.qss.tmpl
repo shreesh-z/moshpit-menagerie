@@ -121,6 +121,17 @@ QProgressBar::chunk { background: $accent; border-radius: ${radius}px; }
 QStatusBar { background: $surface; border-top: 1px solid $border; min-height: 32px; }
 QStatusBar QLabel { padding: 0 10px; }
 QToolButton#indicator { min-height: 28px; padding: 0 8px; font-size: ${small_pt}pt; }
+/* the partner clip box: accented while a step is waiting for its second clip */
+QFrame#partnerPicker { background: $surface_raised; border: 1px solid $border; border-radius: ${radius}px; }
+QFrame#partnerPicker[needed="true"] { border: 2px solid $accent; background: $hover; }
+QFrame#partnerPicker QLabel { background: transparent; }
+QFrame#partnerPicker[needed="true"] QLabel#hint { color: $accent_alt; }
+
+/* the compact job queue under the media bin */
+QTableWidget QPushButton { min-height: 24px; max-height: 26px; min-width: 24px; padding: 0; }
+QTableWidget QPushButton:focus { padding: 0; }
+QTableWidget QProgressBar { min-height: 14px; max-height: 14px;  /* + 1 px border each side = BAR_HEIGHT */
+  font-size: ${small_pt}pt; }
 QProgressBar#mini { min-height: 10px; max-height: 10px; border-radius: 5px; }
 QProgressBar#mini::chunk { border-radius: 4px; }
 QLabel#statusLabel[kind="error"] { color: $danger; font-weight: bold; }

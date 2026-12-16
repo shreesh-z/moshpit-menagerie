@@ -14,9 +14,24 @@ from typing import Any
 
 from moshpit_menagerie.modes.base import Mode, param_specs
 
+# Names that say more than the snake_case key does (recipes and the CLI keep the real keys).
+DISPLAY_NAMES = {
+    "transfer": "Vector transfer",
+    "flow_transfer": "Optical flow transfer",
+}
+# Modes listed in this order inside their group (the rest keep registry order after them).
+LIST_ORDER = ("transfer", "flow_transfer", "flow_warp")
+
+
+def list_position(mode_name: str) -> int:
+    """Sort key for the chooser: modes in :data:`LIST_ORDER` first, in that order."""
+    return LIST_ORDER.index(mode_name) if mode_name in LIST_ORDER else len(LIST_ORDER)
+
 
 def display_name(mode_name: str) -> str:
-    """``hold_and_bleed`` -> ``Hold and bleed``."""
+    """``hold_and_bleed`` -> ``Hold and bleed``; ``transfer`` -> ``Vector transfer``."""
+    if mode_name in DISPLAY_NAMES:
+        return DISPLAY_NAMES[mode_name]
     text = mode_name.replace("_", " ")
     return text[:1].upper() + text[1:]
 

@@ -1,4 +1,4 @@
-"""The collapsible "Output" settings: partner clip, seed, codec, quality and output file.
+"""The collapsible "Output" settings: seed, codec, quality and output file.
 
 Codec names are shown as friendly labels; the combo stores the real :data:`CODECS` keys as
 item data, so recipes and the CLI are untouched.  Quality is a slider whose right end means
@@ -90,8 +90,6 @@ class OutputSection(CollapsibleSection):
     """See the module docstring; the widgets are public so the window can wire them."""
 
     def __init__(self) -> None:
-        self.partner_box = QComboBox()
-        self.partner_box.setToolTip("Second clip used by the dice and by modes that need one.")
         self.seed_box = QSpinBox()
         self.seed_box.setRange(0, 2**31 - 1)
         self.seed_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
@@ -128,7 +126,6 @@ class OutputSection(CollapsibleSection):
         file_row.addWidget(self.output_edit, 1)
         file_row.addWidget(self.change_button)
         rows: list[tuple[str, QWidget | QHBoxLayout]] = [
-            ("Partner clip", self.partner_box),
             ("Seed", seed_row),
             ("Codec", self.codec_box),
             ("Quality", self.quality_box),
@@ -147,7 +144,7 @@ class OutputSection(CollapsibleSection):
                 grid.addWidget(field, row, 1)
             else:
                 grid.addLayout(field, row, 1)
-        super().__init__("Output", body, expanded=True)
+        super().__init__("Output", body, expanded=False)
         self.setObjectName("plain")
 
     def codec(self) -> str:

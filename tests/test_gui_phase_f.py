@@ -202,13 +202,14 @@ def test_layout_is_remembered_between_sessions(qtbot, tmp_path, monkeypatch) -> 
     first.resize(1333, 777)
     first.show()
     first.splitter.setSizes([260, 700, 500])
-    first.log_dock.hide()
+    first.left_split.setSizes([300, 120])
     first.save_ui_state()
     first.jobs.shutdown()
     saved = json.loads(state.path.read_text())
     assert (
         set(saved) >= {"geometry", "window_state", "splitter"}
         and saved["splitter"] == first.splitter.sizes()
+        and saved["left_splitter"] == first.left_split.sizes()
     )
     # What the second session is handed. (The offscreen screen is smaller than the saved window,
     # so Qt clamps the real geometry; check the wiring rather than the clamped result.)
