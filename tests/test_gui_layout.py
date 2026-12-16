@@ -10,21 +10,25 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QProgressBar, QWidget  # noqa: E402
+from PySide6.QtWidgets import QProgressBar, QScrollArea, QWidget  # noqa: E402
 
 from moshpit_menagerie.core import config as cfg  # noqa: E402
 from moshpit_menagerie.gui import sizing  # noqa: E402
 from moshpit_menagerie.gui.app import MainWindow  # noqa: E402
 from moshpit_menagerie.gui.theme import Prefs  # noqa: E402
 
-# Logical desktop sizes: 1080p at 1x, 1920x1200 at 1.25x and at 1.5x.
-SCREENS = [(1920, 1080), (1536, 960), (1280, 800)]
+# Logical desktop sizes: 1080p at 1x, 1920x1200 at 1.25x and at 1.5x, and 1080p at 1.5x.
+SCREENS = [(1920, 1080), (1536, 960), (1280, 800), (1280, 720)]
 
 
 @pytest.fixture
 def window(qtbot) -> Iterator[MainWindow]:  # type: ignore[no-untyped-def]
     cfg.set_value("gpu_backend", "cpu")
-    w = MainWindow(Prefs())
+    prefs = Prefs()
+    prefs.set_theme(
+        "calm", save=False
+    )  # the real, styled sizes (36 px controls), not the bare style
+    w = MainWindow(prefs)
     qtbot.addWidget(w)
     w.show()
     qtbot.waitExposed(w)
@@ -63,15 +67,20 @@ def _overlaps(a: QWidget, b: QWidget) -> bool:
 
 
 @pytest.mark.parametrize("size", [(1920, 1080), (1280, 720), (960, 570)])
-def test_mode_picker_parts_do_not_overlap_at_any_size(
+def test_recipe_panel_scrolls_as_one_region_without_overlaps(
     window: MainWindow, qtbot, size: tuple[int, int]
 ) -> None:  # type: ignore[no-untyped-def]
     window.resize(*size)
+    for mode in ("bloom", "stutter", "pulse", "melt", "bloom", "stutter", "pulse", "melt"):
+        window.add_step(mode)  # many steps: the panel must scroll, not the list
     qtbot.wait(50)
     picker = window.picker
-    assert not _overlaps(picker.tabs, picker.list)
-    assert not _overlaps(picker.list, picker.add)
-    assert picker.list.height() >= 5 * 44  # five rows stay visible; the panel scrolls instead
+    assert not _overlaps(picker.add, picker.random)
+    assert not _overlaps(window.step_list, window.form)
+    assert not window.step_list.verticalScrollBar().isVisible()  # no scrollbar inside the list
+    assert window.step_list.height() >= 8 * 52  # sized to its rows
+    scrolls = [w for w in window.findChildren(QScrollArea) if w.verticalScrollBar().isVisible()]
+    assert [w.objectName() for w in scrolls] == ["panelScroll"]
 
 
 def test_settings_rows_share_one_aligned_column(window: MainWindow) -> None:
@@ -102,9 +111,9 @@ def test_progress_bars_have_a_fixed_height_and_status_is_separate(
     table.show()
     job = window.jobs.submit("x", lambda ctx: None)
     qtbot.waitUntil(lambda: job.state.finished, timeout=5000)
+    qtbot.waitUntil(lambda: table.state_text(0) == "done", timeout=5000)  # the GUI update is queued
     bar = table.progress_bar(0)
     assert isinstance(bar, QProgressBar) and bar.height() == 24
-    assert table.status_text(0) == "done"
 
 
 def _job_table(window: MainWindow, qtbot, width: int):  # type: ignore[no-untyped-def]

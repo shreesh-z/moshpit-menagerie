@@ -37,7 +37,7 @@ QUIET_BYTES = 1 << 20  # a cache smaller than 1 MiB is not worth a question
 
 POLICY_SENTENCE = {
     "clear": "The cache will be cleared (your Settings choice).",
-    "prune": "The cache will be trimmed to its size limit (your Settings choice).",
+    "prune": "The cache will be trimmed (your Settings choice).",
     "keep": "The cache will be kept (your Settings choice).",
 }
 
@@ -77,6 +77,7 @@ class ExitPrompts:
         if asks_cache:
             clear_button = box.addButton("Quit and clear cache", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("Quit and keep cache", QMessageBox.ButtonRole.AcceptRole)
+            remember.setToolTip(_remember_tip(question))
             box.setCheckBox(remember)
         else:
             quit_button = box.addButton("Quit", QMessageBox.ButtonRole.AcceptRole)
@@ -95,33 +96,37 @@ class ExitPrompts:
 
 def _headline(question: ExitQuestion) -> str:
     if question.running:
-        return f"{question.running} job(s) are still running; quitting cancels them."
+        n = question.running
+        verb, pronoun = ("s are", "them") if n != 1 else (" is", "it")
+        return f"{n} job{verb} still running; quitting cancels {pronoun}."
     if question.work:
-        return "You have work in this session: " + ", ".join(question.work) + "."
+        return "This session has " + ", ".join(question.work) + "."
     return f"The cache is using {question.cache_text}."
 
 
 def _details(question: ExitQuestion) -> str:
-    lines: list[str] = []
-    if question.running and question.work:
-        lines.append("Done so far: " + ", ".join(question.work) + ".")
+    """At most two short sentences: what is lost, and what happens to the cache."""
+    sentences: list[str] = []
     if question.work or question.running:
-        lines.append(
-            "Finished renders and saved recipes stay where you put them; "
-            "previews and the recipe you are editing are lost unless you save it."
+        sentences.append(
+            "Saved recipes and finished renders stay; previews and unsaved edits are lost."
         )
     if question.cache_text is not None:
         if question.work or question.running:
-            lines.append(f"The cache is using {question.cache_text}.")
-        lines.append(
-            "Previews and normalized clips are rebuilt when you need them again; "
-            "your renders and recipes are not touched. With “Remember my cache choice”: "
-            "clear will clear on every exit; keep will keep the cache but trim it to "
-            f"{question.limit_gb} GB, oldest first. Change this any time in Settings → Cache."
-        )
+            sentences.append(f"The cache uses {question.cache_text}; clearing it is safe.")
+        else:
+            sentences.append("Clearing it is safe: previews are rebuilt when needed.")
     elif question.policy in POLICY_SENTENCE:
-        lines.append(POLICY_SENTENCE[question.policy])
-    return "\n\n".join(lines)
+        sentences.append(POLICY_SENTENCE[question.policy])
+    return " ".join(sentences)
+
+
+def _remember_tip(question: ExitQuestion) -> str:
+    """What "Remember my cache choice" does (kept off the dialog body, in a tooltip)."""
+    return (
+        "Clear: clear the cache on every exit. Keep: keep it, but trim it to "
+        f"{question.limit_gb} GB, oldest first. Change this any time in Settings > Cache."
+    )
 
 
 def ask_exit(

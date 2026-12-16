@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QProgressBar, QPushButton  # noqa: E402
 
 from moshpit_menagerie.core.runner import Cancelled  # noqa: E402
 from moshpit_menagerie.gui import jobs  # noqa: E402
-from moshpit_menagerie.gui.jobs import JobContext, JobManager, JobState, JobTable  # noqa: E402
+from moshpit_menagerie.gui.jobs import BUTTON_COL, JobContext, JobManager, JobState, JobTable  # noqa: E402
 
 
 @pytest.fixture
@@ -144,7 +144,7 @@ def test_queue_table_rows_buttons_and_reduce_motion(manager: JobManager, qtbot, 
         0,
         0,
     )  # busy animation
-    buttons = table.cellWidget(0, 3)
+    buttons = table.cellWidget(0, BUTTON_COL)
     cancel, folder = buttons.property("cancel"), buttons.property("folder")  # type: ignore[union-attr]
     assert isinstance(cancel, QPushButton) and not cancel.isHidden() and folder.isHidden()
     reduce[0] = True  # reduced motion: a determinate bar with text instead of the animation
@@ -166,7 +166,7 @@ def test_failed_job_shows_its_error_in_the_row(manager: JobManager, qtbot) -> No
     qtbot.waitUntil(lambda: job.state.finished, timeout=5000)
     bar = table.progress_bar(0)
     assert "ffmpeg exploded" in bar.toolTip()
-    assert table.status_text(0).startswith("failed") and "ffmpeg exploded" in table.status_text(0)
+    assert table.state_text(0) == "failed" and "ffmpeg exploded" in table.status_text(0)
 
 
 def test_shutdown_drops_callbacks_of_jobs_that_finish_afterwards(qtbot) -> None:  # type: ignore[no-untyped-def]
@@ -189,3 +189,102 @@ def test_shutdown_drops_callbacks_of_jobs_that_finish_afterwards(qtbot) -> None:
     manager.wait(5000)
     qtbot.wait(100)
     assert called == [] and ignored.state.finished
+
+
+# ------------------------------------------------------------ phase E: queue, details
+
+
+def test_duration_and_time_helpers() -> None:
+    from moshpit_menagerie.gui.jobs import Job, format_duration, state_message, time_text
+
+    assert format_duration(None) == "" and format_duration(75) == "1:15"
+    assert format_duration(3700) == "1:01:40" and format_duration(0.4) == "0:00"
+    job = Job(1, "x", "render", lambda ctx: None)
+    assert job.elapsed() is None and time_text(job) == ""
+    job.started, job.state, job.percent = 100.0, JobState.RUNNING, 25
+    assert job.elapsed(130.0) == 30.0 and job.eta(130.0) == pytest.approx(90.0)
+    assert time_text(job, 130.0) == "0:30 · ~1:30 left"
+    job.percent = None
+    assert job.eta(130.0) is None and time_text(job, 130.0) == "0:30"
+    job.state, job.finished = JobState.DONE, 160.0
+    assert job.elapsed() == 60.0 and job.eta() is None
+    job.state, job.error = JobState.FAILED, "first line\nsecond"
+    assert state_message(job) == "first line"
+
+
+def test_background_jobs_are_hidden_until_asked_for(manager: JobManager, qtbot) -> None:  # type: ignore[no-untyped-def]
+    table = JobTable(manager, lambda: False)
+    qtbot.addWidget(table)
+    table.show()
+    a = manager.submit("Inspect clip.mp4", lambda ctx: 1, kind="inspect")
+    b = manager.submit("Render out.mp4", lambda ctx: 1, kind="render")
+    qtbot.waitUntil(lambda: a.state.finished and b.state.finished, timeout=5000)
+    assert [j.title for j in table.visible_jobs()] == ["Render out.mp4"]
+    table.set_show_background(True)
+    assert len(table.visible_jobs()) == 2
+    table.set_show_background(False)
+    assert len(table.visible_jobs()) == 1
+
+
+def test_clear_finished_and_preview_collapse(manager: JobManager, qtbot) -> None:  # type: ignore[no-untyped-def]
+    table = JobTable(manager, lambda: False)
+    qtbot.addWidget(table)
+    gate = threading.Event()
+    p1 = manager.submit("Preview 1", lambda ctx: 1, kind="preview")
+    qtbot.waitUntil(lambda: p1.state.finished, timeout=5000)
+    p2 = manager.submit("Preview 2", lambda ctx: 1, kind="preview")  # replaces the finished one
+    qtbot.waitUntil(lambda: p2.state.finished, timeout=5000)
+    assert [j.title for j in table.visible_jobs()] == ["Preview 2"] and table.rowCount() == 1
+    running = manager.submit("Render", lambda ctx: gate.wait(5), kind="render")
+    qtbot.waitUntil(lambda: running.state is JobState.RUNNING, timeout=5000)
+    table.clear_finished()
+    assert [j.title for j in table.visible_jobs()] == ["Render"]  # running jobs stay
+    assert len(manager.jobs) == 3  # the manager keeps its history (the exit prompt uses it)
+    gate.set()
+    qtbot.waitUntil(lambda: running.state.finished, timeout=5000)
+    assert table.progress_bar(0) is not None  # row bookkeeping survives removals
+
+
+def test_failed_job_has_details_with_error_and_command(manager: JobManager, qtbot) -> None:  # type: ignore[no-untyped-def]
+    from moshpit_menagerie.core.runner import RunnerError
+    from moshpit_menagerie.gui.jobs import JobDetails
+
+    table = JobTable(manager, lambda: False)
+    qtbot.addWidget(table)
+    table.show()
+
+    def boom(ctx: JobContext) -> None:
+        raise RunnerError(
+            "ffmpeg exited with code 183", ["ffmpeg", "-i", "in put.mp4"], "No such device"
+        )
+
+    job = manager.submit("Render x", boom, kind="render")
+    qtbot.waitUntil(lambda: job.state.finished, timeout=5000)
+    assert job.command == "ffmpeg -i 'in put.mp4'"
+    details_button = table.cellWidget(0, BUTTON_COL).property("details")  # type: ignore[union-attr]
+    assert not details_button.isHidden()
+    details_button.click()
+    window = table._details[job.id]
+    assert isinstance(window, JobDetails) and window.isVisible() and not window.isModal()
+    text = window.text.toPlainText()
+    assert "No such device" in text and "ffmpeg -i 'in put.mp4'" in text and "State: failed" in text
+    assert window.text.isReadOnly()
+    window.copy()
+    from PySide6.QtGui import QGuiApplication
+
+    assert "No such device" in QGuiApplication.clipboard().text()
+    window.close()
+
+
+def test_elapsed_time_is_shown_in_the_row(manager: JobManager, qtbot) -> None:  # type: ignore[no-untyped-def]
+    table = JobTable(manager, lambda: False)
+    qtbot.addWidget(table)
+    gate = threading.Event()
+    job = manager.submit("Render", lambda ctx: gate.wait(5), kind="render")
+    qtbot.waitUntil(lambda: job.state is JobState.RUNNING, timeout=5000)
+    table._update(job)
+    assert table.item(0, 3).text() == "0:00" and table._clock.isActive()
+    gate.set()
+    qtbot.waitUntil(lambda: job.state.finished, timeout=5000)
+    table._update(job)
+    assert not table._clock.isActive()

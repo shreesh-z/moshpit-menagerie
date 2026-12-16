@@ -1,25 +1,22 @@
-"""Mode picker: Classic / Vector / Transfer tabs list the registered modes; Random lists the
-randomizers.  Hovering a mode shows its docstring (what it looks like, why it happens, params).
+"""Mode picker: an "Add step" button that opens the searchable chooser, and a "Random" menu.
+
+The randomizers (dice, Markov, logistic, predator-prey, mutate) never render directly; they
+produce recipes, so they live in a menu next to the button instead of pretending to be modes.
+Signals: :attr:`ModePicker.modeChosen` (a mode to add as a step) and
+:attr:`ModePicker.randomChosen` (a randomizer key).
 """
 
 from __future__ import annotations
 
-import html
-import sys
+from collections.abc import Callable
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (
-    QListWidget,
-    QListWidgetItem,
-    QPushButton,
-    QTabBar,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QToolButton, QWidget
 
-from moshpit_menagerie.modes.base import Mode, all_modes
+from moshpit_menagerie.gui.icons import set_icon
+from moshpit_menagerie.gui.step_chooser import CATEGORIES, StepChooser
 
-CATEGORIES = ("classic", "vector", "transfer", "random")
 RANDOMIZERS = {
     "dice": "Chaos dice  (D)",
     "markov": "Markov schedule",
@@ -36,71 +33,40 @@ RANDOM_TIPS = {
 }
 
 
-def mode_tooltip(mode: Mode) -> str:
-    """The mode's module docstring as a readable tooltip."""
-    doc = (sys.modules[type(mode).__module__].__doc__ or mode.name).strip()
-    return "<p>" + html.escape(doc).replace("\n\n", "</p><p>").replace("\n", "<br>") + "</p>"
-
-
 class ModePicker(QWidget):
     """See the module docstring."""
 
     modeChosen = Signal(str)  # a mode to add as a step
     randomChosen = Signal(str)  # a randomizer key
 
-    def __init__(self) -> None:
+    def __init__(self, usable: Callable[[], tuple[str, ...]] = lambda: CATEGORIES) -> None:
         super().__init__()
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(True)
-        self.tabs.setUsesScrollButtons(False)
-        for category in CATEGORIES:
-            self.tabs.addTab(category.capitalize())
-        self.list = QListWidget()
-        self.list.setMinimumHeight(5 * 44 + 8)  # five rows (28 px item + 16 px padding each)
         self.add = QPushButton("Add step")
-        layout = QVBoxLayout(self)
+        set_icon(self.add, "plus")
+        self.add.setToolTip("Choose a mode to add as the next step")
+        self.random = QToolButton()
+        self.random.setText("Random")
+        set_icon(self.random, "dice-5")
+        self.random.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.random.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.random.setObjectName("outlined")
+        self.random.setToolTip("Roll a random recipe")
+        self.menu = QMenu(self.random)
+        self.random_actions: dict[str, QAction] = {}
+        for key, label in RANDOMIZERS.items():
+            action = self.menu.addAction(label)
+            action.setToolTip(RANDOM_TIPS[key])
+            action.triggered.connect(lambda _c=False, k=key: self.randomChosen.emit(k))
+            self.random_actions[key] = action
+        self.random.setMenu(self.menu)
+        self.chooser = StepChooser(usable, self)
+        self.chooser.chosen.connect(self.modeChosen)
+        self.add.clicked.connect(self.open_chooser)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.tabs)
-        layout.addWidget(self.list, 1)
-        layout.addWidget(self.add)
-        self.tabs.currentChanged.connect(self._fill)
-        self.add.clicked.connect(self._choose)
-        self.list.itemActivated.connect(lambda _i: self._choose())
-        self.list.itemDoubleClicked.connect(lambda _i: self._choose())
-        self._fill(0)
+        layout.addWidget(self.add, 1)
+        layout.addWidget(self.random)
 
-    def category(self) -> str:
-        return CATEGORIES[self.tabs.currentIndex()]
-
-    def select_category(self, name: str) -> None:
-        self.tabs.setCurrentIndex(CATEGORIES.index(name))
-
-    def current_key(self) -> str | None:
-        item = self.list.currentItem()
-        return item.data(0x0100) if item else None  # Qt.UserRole
-
-    def _fill(self, index: int) -> None:
-        self.list.clear()
-        category = CATEGORIES[index]
-        if category == "random":
-            for key, label in RANDOMIZERS.items():
-                self._item(label, key, RANDOM_TIPS[key])
-            self.add.setText("Roll")
-        else:
-            for mode in all_modes():
-                if mode.category == category:
-                    self._item(mode.name, mode.name, mode_tooltip(mode))
-            self.add.setText("Add step")
-        self.list.setCurrentRow(0)
-
-    def _item(self, label: str, key: str, tip: str) -> None:
-        item = QListWidgetItem(label)
-        item.setData(0x0100, key)
-        item.setToolTip(tip)
-        self.list.addItem(item)
-
-    def _choose(self) -> None:
-        key = self.current_key()
-        if key is None:
-            return
-        (self.randomChosen if self.category() == "random" else self.modeChosen).emit(key)
+    def open_chooser(self) -> None:
+        """Show the searchable mode list under the Add step button."""
+        self.chooser.open_below(self.add)

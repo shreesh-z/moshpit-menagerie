@@ -13,3 +13,4 @@ docs/gallery/
 docs/modes/
 # user-supplied GUI test screenshots; never tracked or committed
 gui_screenshots/
+gui_snapshots/

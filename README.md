@@ -75,6 +75,9 @@ mkdocs serve                      # http://127.0.0.1:8000
 python scripts/gallery.py         # optional: render every mode into docs/gallery/ (WebM)
 ```
 
+The gallery uses a generated test clip unless you pass `--source A.mp4 --partner B.mp4` or put
+`a.mp4` and `b.mp4` in `docs/gallery/source/` (git-ignored with the rest of `docs/gallery/`).
+
 ## Install on Arch
 
 `packaging/PKGBUILD` is an AUR-style package (set its `url` first). It installs the CLI, the GUI

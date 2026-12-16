@@ -16,7 +16,7 @@ gpu_device : str
 cache_dir : str
     Overrides ``$XDG_CACHE_HOME/moshpit-menagerie``.  Empty means the default.
 theme : str
-    GUI theme: ``loud`` or ``calm``.
+    GUI theme (only ``calm`` exists today; see ``gui/theme.py`` to add one).
 reduce_motion : str
     ``true`` or ``false``: turn off GUI animation (busy bars, looping previews).
 cache_policy : str
@@ -39,7 +39,7 @@ from pathlib import Path
 APP_NAME = "moshpit-menagerie"
 ENV_PREFIX = "MOSHPIT_MENAGERIE_"
 GPU_BACKENDS = ("auto", "cuda", "vaapi", "qsv", "cpu")
-THEMES = ("loud", "calm")
+THEMES = ("calm",)  # keep in step with gui.theme.PALETTES
 CACHE_POLICIES = ("ask", "clear", "prune", "keep")
 
 
@@ -55,7 +55,7 @@ class Config:
     gpu_backend: str = "auto"
     gpu_device: str = ""
     cache_dir: str = ""
-    theme: str = "loud"
+    theme: str = "calm"
     reduce_motion: str = "false"
     cache_policy: str = "ask"
     cache_max_gb: str = "5"

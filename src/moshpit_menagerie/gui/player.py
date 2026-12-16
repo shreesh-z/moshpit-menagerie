@@ -1,7 +1,7 @@
 """Video playback: an embedded libmpv widget, plus the transport bar with the A/B toggle.
 
 The viewer can also show the partner clip (the second video that modes such as ``cross_mosh`` or
-``transfer`` borrow from) through the "Show partner clip" button, so the user sees both inputs.
+``transfer`` borrow from) through the "Partner" view, so the user sees both inputs.
 
 ``MpvVideo`` embeds mpv in a native child window through ``wid``.  That needs X11 (or
 XWayland), which is why the launcher sets ``QT_QPA_PLATFORM=xcb`` on Wayland.  Qt resets the
@@ -27,18 +27,32 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPaintEvent
+from PySide6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDropEvent,
+    QFont,
+    QFontDatabase,
+    QGuiApplication,
+    QPainter,
+    QPaintEvent,
+)
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSlider,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from moshpit_menagerie.core.probe import probe
+from moshpit_menagerie.gui.icons import pixmap, set_icon
+from moshpit_menagerie.gui.theme import SPACE_S, active_palette
 
 log = logging.getLogger("moshpit_menagerie.gui.player")
 NO_MPV_ENV = "MOSHPIT_MENAGERIE_NO_MPV"
@@ -101,6 +115,9 @@ class BaseVideo(QWidget):
     def is_playing(self) -> bool:
         return False
 
+    def unload(self) -> None:
+        """Stop and forget the current clip (back to "nothing loaded")."""
+
     def shutdown(self) -> None: ...
 
 
@@ -110,7 +127,7 @@ class NullVideo(BaseVideo):
     def __init__(self, reason: str = "") -> None:
         super().__init__()
         self.reason = reason
-        self.setMinimumSize(320, 180)
+        self.setMinimumSize(240, 135)
         self._path: Path | None = None
         self._pos = 0.0
         self._dur = 0.0
@@ -124,6 +141,13 @@ class NullVideo(BaseVideo):
         self.positionChanged.emit(self._pos)
         self.playingChanged.emit(self._playing)
         self.loaded.emit(str(path))
+        self.update()
+
+    def unload(self) -> None:
+        self._path, self._dur, self._pos, self._playing = None, 0.0, 0.0, False
+        self.durationChanged.emit(0.0)
+        self.positionChanged.emit(0.0)
+        self.playingChanged.emit(False)
         self.update()
 
     def toggle_pause(self) -> None:
@@ -151,11 +175,21 @@ class NullVideo(BaseVideo):
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 (Qt API)
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#000000"))
-        painter.setPen(QColor("#c9d1d9"))
+        pal = active_palette()
+        painter.fillRect(self.rect(), QColor(pal.deep))
         name = self._path.name if self._path else "no clip"
-        note = f"Video preview unavailable: {self.reason}" if self.reason else ""
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, f"{name}\n{note}")
+        painter.setPen(QColor(pal.text))
+        painter.drawText(self.rect().adjusted(0, 0, 0, -18), Qt.AlignmentFlag.AlignCenter, name)
+        if self.reason:  # the "why" is a caption: smaller and muted
+            small = QFont(painter.font())
+            small.setPointSizeF(max(small.pointSizeF() - 1.5, 7))
+            painter.setFont(small)
+            painter.setPen(QColor(pal.text_muted))
+            painter.drawText(
+                self.rect().adjusted(0, 24, 0, 0),
+                Qt.AlignmentFlag.AlignCenter,
+                f"Video preview unavailable: {self.reason}",
+            )
         painter.end()
 
 
@@ -165,7 +199,7 @@ class MpvVideo(BaseVideo):
     def __init__(self, loop: bool = False) -> None:
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
-        self.setMinimumSize(320, 180)
+        self.setMinimumSize(240, 135)
         self._loop = loop
         self._mpv: Any = None
         self._pos = 0.0
@@ -219,6 +253,20 @@ class MpvVideo(BaseVideo):
         except Exception as exc:  # noqa: BLE001 - never crash the GUI over a player error
             self._drop_player()
             self.errorOccurred.emit(f"mpv could not play {path.name}: {exc}")
+
+    def unload(self) -> None:
+        self._last = None  # nothing to reload if the player dies later
+        self._pos = self._dur = 0.0
+        if self._mpv is not None:
+            try:
+                self._mpv.command("stop")
+            except Exception as exc:  # noqa: BLE001 - a broken player is dropped, not fatal
+                log.debug("stopping mpv failed: %s", exc)
+                self._drop_player()
+        self._playing = False
+        self.durationChanged.emit(0.0)
+        self.positionChanged.emit(0.0)
+        self.playingChanged.emit(False)
 
     # ---- calls into a player that may have died (its window was closed, libmpv failed) ----
 
@@ -308,8 +356,76 @@ def timecode(seconds: float) -> str:
     return f"{int(minutes):02d}:{rest:05.2f}"
 
 
+class EmptyState(QWidget):
+    """What the video area shows before a clip is loaded: an icon, a hint and an Open button.
+
+    The mpv window is a native child that cannot receive drops, so the drop target for "drop a
+    video here" is this plain Qt page (it is replaced by the player once a clip is loaded).
+    """
+
+    openRequested = Signal()
+    filesDropped = Signal(list)  # list[Path]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("emptyState")
+        self.setAcceptDrops(True)
+        self.icon = QLabel()
+        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title = QLabel("Drop a video here")
+        self.title.setObjectName("title")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint = QLabel("or press Ctrl+O")
+        self.hint.setObjectName("hint")
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.button = QPushButton("Open video...")
+        self.button.clicked.connect(self.openRequested)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(SPACE_S)
+        layout.addStretch(1)
+        for widget in (self.icon, self.title, self.hint):
+            layout.addWidget(widget)
+        layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        self.refresh_icon()
+
+    def refresh_icon(self) -> None:
+        self.icon.setPixmap(
+            pixmap("upload", active_palette().text_muted).scaled(
+                56,
+                56,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+    def set_preparing(self, name: str | None) -> None:
+        """Show "Preparing <name>..." while the first clip's proxy is being built."""
+        busy = name is not None
+        self.title.setText(f"Preparing {name}..." if busy else "Drop a video here")
+        self.hint.setText("This only takes a moment the first time" if busy else "or press Ctrl+O")
+        self.button.setVisible(not busy)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 (Qt API)
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 (Qt API)
+        paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self.filesDropped.emit(paths)
+        else:
+            event.ignore()
+
+
 class PlayerPanel(QWidget):
-    """Video + transport bar + A/B toggle (original proxy vs. moshed preview)."""
+    """Video + transport bar + a segmented Original | Moshed | Partner switch.
+
+    Original and Moshed are the 480p proxy and the latest preview; Partner is the second clip
+    a mode borrows from.  Moshed is disabled until a preview exists, Partner until a partner
+    clip has been prepared.  ``view()`` says which one is on screen (``"A"``, ``"B"``, ``"P"``).
+    """
 
     positionChanged = Signal(float)
     showing = Signal(str)  # "A", "B" or "P" (the partner clip)
@@ -324,70 +440,94 @@ class PlayerPanel(QWidget):
         box.setContentsMargins(3, 3, 3, 3)
         box.addWidget(self.video)
 
-        self.back = self._button("⏮", "Step back one frame (←)")
-        self.play = self._button("▶", "Play / pause (Space)")
-        self.forward = self._button("⏭", "Step forward one frame (→)")
-        self.ab = QToolButton()
-        self.ab.setCheckable(True)
-        self.ab.setMinimumWidth(190)
-        self.ab.setToolTip("Toggle between the original (A) and the moshed preview (B)  (Tab)")
-        self.partner_btn = QToolButton()
-        self.partner_btn.setCheckable(True)
-        self.partner_btn.setMinimumWidth(190)
-        self.partner_btn.setEnabled(False)
-        self.partner_btn.setText("Show partner clip")
-        self.partner_btn.setToolTip(
-            "Look at the partner clip (the second video the mode borrows from)  (P)"
-        )
-        self.caption = QLabel("")
-        self.caption.setObjectName("playerCaption")
+        self.back = self._button("step-back", "Step back one frame", "Left")
+        self.play = self._button("play", "Play / pause", "Space")
+        self.forward = self._button("step-forward", "Step forward one frame", "Right")
+        self.original_btn = self._segment("Original", "first", "Show the original clip")
+        self.moshed_btn = self._segment("Moshed", "mid", "Show the moshed preview")
+        self.partner_btn = self._segment("Partner", "last", "Show the partner clip")
+        self.views = QButtonGroup(self)
+        self.views.setExclusive(True)
+        for button in (self.original_btn, self.moshed_btn, self.partner_btn):
+            self.views.addButton(button)
         self.seekbar = QSlider(Qt.Orientation.Horizontal)
         self.seekbar.setRange(0, 1000)
         self.seekbar.setMinimumHeight(32)
+        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.clock = QLabel("00:00.00 / 00:00.00")
-        self.clock.setMinimumWidth(170)
+        self.clock.setFont(mono)  # fixed-width digits: the clock does not jitter while playing
+        self.frame_label = QLabel("frame 0 / 0")
+        self.frame_label.setObjectName("caption")
+        self.frame_label.setFont(mono)
 
+        switch = QHBoxLayout()
+        switch.setSpacing(0)
+        for button in (self.original_btn, self.moshed_btn, self.partner_btn):
+            switch.addWidget(button)
+        switch.addStretch(1)
+        times = QVBoxLayout()
+        times.setSpacing(0)
+        times.addWidget(self.clock, 0, Qt.AlignmentFlag.AlignRight)
+        times.addWidget(self.frame_label, 0, Qt.AlignmentFlag.AlignRight)
         bar = QHBoxLayout()
         for widget in (self.back, self.play, self.forward):
             bar.addWidget(widget)
         bar.addWidget(self.seekbar, 1)
-        bar.addWidget(self.clock)
-        bar.addWidget(self.ab)
+        bar.addLayout(times)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(frame, 1)
+        layout.setSpacing(SPACE_S)
+        self.empty = EmptyState()
+        self.stack = QStackedWidget()  # page 0: empty state, page 1: the player
+        self.stack.addWidget(self.empty)
+        self.stack.addWidget(frame)
+        layout.addLayout(switch)
+        layout.addWidget(self.stack, 1)
         layout.addLayout(bar)
-        which = QHBoxLayout()  # what is on screen, and the partner toggle
-        which.addWidget(self.caption, 1)
-        which.addWidget(self.partner_btn)
-        layout.addLayout(which)
 
         self.a: Path | None = None
         self.b: Path | None = None
         self.partner: Path | None = None
+        self.partner_name = ""
+        self._has_clip = False
         self.partner_on = False
         self.current = "A"
         self._seeking = False
         self.back.clicked.connect(lambda: self.video.step(-1))
         self.forward.clicked.connect(lambda: self.video.step(1))
         self.play.clicked.connect(self.video.toggle_pause)
-        self.ab.clicked.connect(self.toggle_ab)
-        self.partner_btn.clicked.connect(self.toggle_partner)
+        self.original_btn.clicked.connect(lambda: self.show_view("A"))
+        self.moshed_btn.clicked.connect(lambda: self.show_view("B"))
+        self.partner_btn.clicked.connect(lambda: self.show_view("P"))
         self.seekbar.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
         self.seekbar.sliderReleased.connect(self._seek_released)
         self.video.positionChanged.connect(self._on_position)
         self.video.durationChanged.connect(lambda _d: self._on_duration())
-        self.video.playingChanged.connect(lambda p: self.play.setText("⏸" if p else "▶"))
+        self.video.playingChanged.connect(self._on_playing)
         self.video.errorOccurred.connect(self.error)
-        self._refresh_ab()
+        self._refresh_views()
 
     @staticmethod
-    def _button(text: str, tip: str) -> QToolButton:
+    def _button(icon_name: str, tip: str, keys: str) -> QToolButton:
+        """A transport button; the tooltip names its shortcut (kept in step with the actions)."""
         button = QToolButton()
-        button.setText(text)
-        button.setToolTip(tip)
-        button.setMinimumSize(48, 48)
+        button.setObjectName("transport")
+        set_icon(button, icon_name)
+        button.setToolTip(f"{tip}  ({keys})")
+        button.setAccessibleName(tip)
         return button
+
+    @staticmethod
+    def _segment(text: str, place: str, tip: str) -> QPushButton:
+        button = QPushButton(text)
+        button.setCheckable(True)
+        button.setProperty("segment", place)
+        button.setToolTip(tip)
+        button.setMinimumWidth(96)
+        return button
+
+    def _on_playing(self, playing: bool) -> None:
+        set_icon(self.play, "pause" if playing else "play")
 
     # ------------------------------------------------------------------- sources
 
@@ -404,37 +544,60 @@ class PlayerPanel(QWidget):
             target = "A"
         self._show(target, keep_position=show is None or show == self.current)
 
-    def set_partner(self, path: Path | None) -> None:
-        """Set (or clear) the partner clip the "Show partner clip" button switches to."""
+    def clear(self) -> None:
+        """Forget every clip: back to the empty state (the loaded clip left the bin)."""
+        self.a = self.b = self.partner = None
+        self.partner_name = ""
+        self.partner_on = False
+        self.current = "A"
+        self._has_clip = False
+        self.video.unload()
+        self.empty.set_preparing(None)
+        self._refresh_views()
+        self._sync_seekbar()
+        self._refresh_clock()
+
+    def set_partner(self, path: Path | None, name: str | None = None) -> None:
+        """Set (or clear) the partner clip the Partner view switches to.
+
+        ``name`` is what to call it in tooltips (the user's file, not the cached proxy).
+        """
         changed = path != self.partner
         self.partner = path
+        self.partner_name = name or (path.name if path else "")
         if path is None and self.partner_on:
             self.partner_on = False
             self._show(self.current, keep_position=True)
         elif changed and self.partner_on:
             self._show(self.current, keep_position=True)
-        self._refresh_ab()
+        self._refresh_views()
 
-    def toggle_ab(self) -> None:
-        """Switch between A and B at the same position.
-
-        From the partner view it only returns to the main clip (the one the button names).
-        """
-        other = "B" if self.current == "A" else "A"
-        want = self.current if self.partner_on else other
-        if (want == "B" and self.b is None) or (want == "A" and self.a is None):
-            self._refresh_ab()
+    def show_view(self, which: str) -> None:
+        """Show ``"A"`` (original), ``"B"`` (moshed) or ``"P"`` (partner) at the same position."""
+        if which == "P":
+            if self.partner is None:
+                self._refresh_views()
+                return
+            self.partner_on = True
+            self._show(self.current, keep_position=True)
+            return
+        if (which == "B" and self.b is None) or (which == "A" and self.a is None):
+            self._refresh_views()
             return
         self.partner_on = False
-        self._show(want, keep_position=True)
+        self._show(which, keep_position=True)
+
+    def toggle_ab(self) -> None:
+        """Switch between A and B at the same position (``B``).
+
+        From the partner view it only returns to the main clip.
+        """
+        other = "B" if self.current == "A" else "A"
+        self.show_view(self.current if self.partner_on else other)
 
     def toggle_partner(self) -> None:
-        """Switch between the partner clip and the clip A/B was showing."""
-        if self.partner is None:
-            self._refresh_ab()
-            return
-        self.partner_on = not self.partner_on
-        self._show(self.current, keep_position=True)
+        """Switch between the partner clip and the clip A/B was showing (``P``)."""
+        self.show_view(self.current if self.partner_on else "P")
 
     def view(self) -> str:
         """What is on screen: ``"A"``, ``"B"`` or ``"P"`` (the partner clip)."""
@@ -448,7 +611,7 @@ class PlayerPanel(QWidget):
             self.partner_on = False
             path = self.b if which == "B" else self.a
         self.current = which
-        self._refresh_ab()
+        self._refresh_views()
         if path is None:
             return
         start = self.video.position() if keep_position else 0.0
@@ -456,18 +619,29 @@ class PlayerPanel(QWidget):
         self.video.load(path, start=start, paused=paused)
         self.showing.emit(self.view())
 
-    def _refresh_ab(self) -> None:
-        on_b = self.current == "B"
-        self.ab.setChecked(on_b and not self.partner_on)
-        self.ab.setText("B  moshed" if on_b else "A  original")
-        self.ab.setEnabled(self.a is not None or self.b is not None)
+    def _refresh_views(self) -> None:
+        """Enable only the views that exist and check the one on screen.
+
+        With no clip at all the empty state is shown and the transport is disabled; once a clip
+        has been shown the player stays up while the next one is being prepared.
+        """
+        if self.a is not None or self.b is not None:
+            self._has_clip = True
+        self.stack.setCurrentIndex(1 if self._has_clip else 0)
+        for widget in (self.back, self.play, self.forward, self.seekbar):
+            widget.setEnabled(self._has_clip)
+        self.original_btn.setEnabled(self.a is not None)
+        self.moshed_btn.setEnabled(self.b is not None)
         self.partner_btn.setEnabled(self.partner is not None)
-        self.partner_btn.setChecked(self.partner_on)
-        self.partner_btn.setText("Show main clip" if self.partner_on else "Show partner clip")
-        if self.partner_on and self.partner is not None:
-            self.caption.setText(f"Partner clip: {self.partner.name}")
-        else:
-            self.caption.setText("Moshed preview (B)" if on_b else "Original (A)")
+        self.partner_btn.setToolTip(
+            f"Show the partner clip: {self.partner_name}  (P)"
+            if self.partner
+            else "No partner clip yet: pick one in the recipe's Partner clip box"
+        )
+        self.original_btn.setToolTip("Show the original clip  (B toggles Original / Moshed)")
+        self.moshed_btn.setToolTip("Show the moshed preview  (B toggles Original / Moshed)")
+        checked = {"A": self.original_btn, "B": self.moshed_btn, "P": self.partner_btn}[self.view()]
+        checked.setChecked(True)
 
     # ----------------------------------------------------------------- seeking etc.
 
@@ -506,7 +680,10 @@ class PlayerPanel(QWidget):
         self.video.seek(self.seekbar.value() / 1000 * self.video.duration())
 
     def _refresh_clock(self) -> None:
-        self.clock.setText(f"{timecode(self.video.position())} / {timecode(self.video.duration())}")
+        position, duration = self.video.position(), self.video.duration()
+        self.clock.setText(f"{timecode(position)} / {timecode(duration)}")
+        fps = float(getattr(self.video, "fps", 25.0)) or 25.0
+        self.frame_label.setText(f"frame {int(position * fps + 0.5)} / {round(duration * fps)}")
 
     def shutdown(self) -> None:
         self.video.shutdown()

@@ -12,7 +12,9 @@ from __future__ import annotations
 import itertools
 import logging
 import os
+import shlex
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -20,21 +22,39 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import (
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QRectF,
+    QRunnable,
+    Qt,
+    QThreadPool,
+    QTimer,
+    QUrl,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QHBoxLayout,
     QHeaderView,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
+    QVBoxLayout,
     QWidget,
 )
 
-from moshpit_menagerie.core.runner import Cancelled
+from moshpit_menagerie.core.runner import Cancelled, RunnerError
+from moshpit_menagerie.gui.theme import active_palette
 
 log = logging.getLogger("moshpit_menagerie.gui.jobs")
 
@@ -92,6 +112,23 @@ class Job:
     message: str = ""
     result: Any = None
     error: str = ""
+    command: str = ""  # the subprocess command line when a RunnerError ended the job
+    started: float | None = None  # time.monotonic() when it began running
+    finished: float | None = None  # ... and when it ended
+
+    def elapsed(self, now: float | None = None) -> float | None:
+        """Seconds since it started (running) or its total run time (finished)."""
+        if self.started is None:
+            return None
+        end = self.finished if self.finished is not None else (now or time.monotonic())
+        return max(end - self.started, 0.0)
+
+    def eta(self, now: float | None = None) -> float | None:
+        """Estimated seconds left, only while running with a known percentage."""
+        spent = self.elapsed(now)
+        if self.state is not JobState.RUNNING or spent is None or not self.percent:
+            return None
+        return spent * (100 - self.percent) / self.percent
 
 
 class _Signals(QObject):
@@ -107,9 +144,11 @@ class _Runnable(QRunnable):
         job = self.job
         if job.cancel.is_set():  # cancelled while still queued
             job.state = JobState.CANCELLED
+            job.finished = time.monotonic()
             self._emit(job)
             return
         job.state = JobState.RUNNING
+        job.started = time.monotonic()
         self._emit(job)
         ctx = JobContext(job, self._emit)
         try:
@@ -121,6 +160,9 @@ class _Runnable(QRunnable):
         except Exception as exc:  # noqa: BLE001 - every failure must reach the user, never kill the pool
             log.debug("job %s failed:\n%s", job.title, traceback.format_exc())
             job.state, job.error = JobState.FAILED, str(exc)
+            if isinstance(exc, RunnerError):
+                job.command = shlex.join(exc.cmd)
+        job.finished = time.monotonic()
         self._emit(job)
 
     def _emit(self, job: Job) -> None:
@@ -218,25 +260,157 @@ class JobManager(QObject):
             callback(job)
 
 
-COLUMNS = ("Job", "Progress", "Status", "")
-PROGRESS_COL, STATUS_COL, BUTTON_COL = 1, 2, 3
+BACKGROUND_KINDS = frozenset({"inspect"})  # thumbnails and cache checks: noise unless asked for
+COLUMNS = ("Job", "Progress", "Status", "Time", "")
+PROGRESS_COL, STATUS_COL, TIME_COL, BUTTON_COL = 1, 2, 3, 4
 BAR_HEIGHT = 24
+STATE_ROLE = Qt.ItemDataRole.UserRole
+
+
+def format_duration(seconds: float | None) -> str:
+    """``75`` -> ``1:15``; ``3700`` -> ``1:01:40``; ``None`` -> ``""``."""
+    if seconds is None:
+        return ""
+    total = int(round(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def time_text(job: Job, now: float | None = None) -> str:
+    """Elapsed time, plus ``~0:30 left`` when the percentage is known."""
+    spent = job.elapsed(now)
+    if spent is None:
+        return ""
+    left = job.eta(now)
+    text = format_duration(spent)
+    return f"{text} · ~{format_duration(left)} left" if left is not None else text
+
+
+def state_message(job: Job) -> str:
+    """The text next to the state chip: progress while running, the error line when failed."""
+    if job.state is JobState.RUNNING:
+        return job.message or "working..."
+    if job.state is JobState.FAILED:
+        return job.error.splitlines()[0] if job.error else "?"
+    return ""
+
+
+class StatusDelegate(QStyledItemDelegate):
+    """A state chip (always a word, tinted by state) followed by the message."""
+
+    def paint(  # noqa: N802 (Qt API)
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        pal = active_palette()
+        state = str(index.data(STATE_ROLE) or "queued")
+        colour = QColor(
+            {
+                "running": pal.accent_alt,
+                "done": pal.ok,
+                "failed": pal.danger,
+            }.get(state, pal.text_muted)
+        )
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(option.font)
+        font.setPointSizeF(max(font.pointSizeF() - 1, 7))
+        font.setBold(True)
+        painter.setFont(font)
+        width = painter.fontMetrics().horizontalAdvance(state) + 18
+        rect = QRectF(option.rect)
+        chip = QRectF(rect.left() + 6, rect.center().y() - 11, width, 22)
+        fill = QColor(colour)
+        fill.setAlpha(38)
+        painter.setBrush(fill)
+        painter.setPen(QPen(colour, 1))
+        painter.drawRoundedRect(chip, 11, 11)
+        painter.setPen(colour)
+        painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, state)
+        message = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        if message:
+            plain = QFont(option.font)
+            plain.setPointSizeF(max(plain.pointSizeF() - 1, 7))
+            painter.setFont(plain)
+            painter.setPen(QColor(pal.text_muted))
+            left = chip.right() + 8
+            text = painter.fontMetrics().elidedText(
+                message, Qt.TextElideMode.ElideRight, int(rect.right() - left - 4)
+            )
+            painter.drawText(
+                QRectF(left, rect.top(), rect.right() - left, rect.height()),
+                Qt.AlignmentFlag.AlignVCenter,
+                text,
+            )
+        painter.restore()
+
+
+class JobDetails(QWidget):
+    """A non-modal window with a job's full error and command (selectable, with Copy)."""
+
+    def __init__(self, job: Job) -> None:
+        super().__init__()
+        self.setWindowTitle(f"Details: {job.title}")
+        self.resize(760, 420)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        copy = QPushButton("Copy")
+        close = QPushButton("Close")
+        copy.clicked.connect(self.copy)
+        close.clicked.connect(self.close)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(copy)
+        buttons.addWidget(close)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.text, 1)
+        layout.addLayout(buttons)
+        self.show_job(job)
+
+    @staticmethod
+    def describe(job: Job) -> str:
+        """Everything worth pasting into a bug report: title, state, error, command."""
+        parts = [f"Job: {job.title}", f"State: {job.state.value}"]
+        if job.error:
+            parts += ["", "Error:", job.error]
+        if job.command:
+            parts += ["", "Command:", job.command]
+        return "\n".join(parts)
+
+    def show_job(self, job: Job) -> None:
+        self.text.setPlainText(self.describe(job))
+
+    def copy(self) -> None:
+        QGuiApplication.clipboard().setText(self.text.toPlainText())
 
 
 class JobTable(QTableWidget):
-    """The queue: a row per job with a progress bar, Cancel and Open-folder buttons."""
+    """The queue: a row per job with a progress bar, a state chip, time and buttons.
+
+    Background ``inspect`` jobs are hidden unless :meth:`set_show_background`; finished
+    previews are replaced by the newest one; :meth:`clear_finished` empties the table of
+    everything that is done (the manager keeps its history for the exit prompt).
+    """
 
     def __init__(self, manager: JobManager, reduce_motion: Callable[[], bool]) -> None:
         super().__init__(0, len(COLUMNS))
         self.manager, self._reduce = manager, reduce_motion
-        self._rows: dict[int, int] = {}
+        self._items: dict[int, QTableWidgetItem] = {}  # job id -> its title cell
+        self._jobs: dict[int, Job] = {}
+        self._details: dict[int, JobDetails] = {}
+        self._show_background = False
         self.setHorizontalHeaderLabels(list(COLUMNS))
         header = self.horizontalHeader()
-        # Job, Progress and Status share all the width left over by the buttons, so the bar and
-        # the text grow and shrink with the window.
+        # Job, Progress and Status share all the width left over by the fixed columns, so the
+        # bar and the text grow and shrink with the window.
         for column in (0, PROGRESS_COL, STATUS_COL):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(BUTTON_COL, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (TIME_COL, BUTTON_COL):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(False)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -245,32 +419,92 @@ class JobTable(QTableWidget):
         self.verticalHeader().setVisible(False)
         self.verticalHeader().setDefaultSectionSize(56)
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        # Tab must not walk through cells: only a visible Cancel / Open folder button is a stop.
+        self.setTabKeyNavigation(False)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setMinimumHeight(64)  # the dock may be dragged small; rows scroll
+        self.setItemDelegateForColumn(STATUS_COL, StatusDelegate(self))
+        self._clock = QTimer(self)  # refreshes elapsed times while something runs
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._tick)
         manager.jobAdded.connect(self._add)
         manager.jobChanged.connect(self._update)
 
+    # ------------------------------------------------------------------ rows
+
+    def _row(self, job: Job) -> int | None:
+        item = self._items.get(job.id)
+        return None if item is None else self.row(item)
+
     def _add(self, job: Job) -> None:
+        if job.kind == "preview":
+            self._collapse_previews()
         row = self.rowCount()
         self.insertRow(row)
-        self._rows[job.id] = row
         title = QTableWidgetItem(job.title)
         title.setToolTip(job.title)
+        self._items[job.id] = title
+        self._jobs[job.id] = job
         self.setItem(row, 0, title)
         self.setItem(row, STATUS_COL, QTableWidgetItem())
+        self.setItem(row, TIME_COL, QTableWidgetItem())
         self.setCellWidget(row, PROGRESS_COL, self._progress_cell())
         self.setCellWidget(row, BUTTON_COL, self._buttons(job))
+        self.setRowHidden(row, job.kind in BACKGROUND_KINDS and not self._show_background)
         self.scrollToBottom()
         self._update(job)
+
+    def _remove(self, job_id: int) -> None:
+        item = self._items.pop(job_id, None)
+        self._jobs.pop(job_id, None)
+        window = self._details.pop(job_id, None)
+        if window is not None:
+            window.close()
+        if item is not None:
+            self.removeRow(self.row(item))
+
+    def _collapse_previews(self) -> None:
+        """A new preview replaces the finished ones (failures stay: they explain something)."""
+        for job_id, job in list(self._jobs.items()):
+            if job.kind == "preview" and job.state.finished and job.state is not JobState.FAILED:
+                self._remove(job_id)
+
+    def clear_finished(self) -> None:
+        """Remove every finished job from the table (running and queued ones stay)."""
+        for job_id, job in list(self._jobs.items()):
+            if job.state.finished:
+                self._remove(job_id)
+
+    def set_show_background(self, show: bool) -> None:
+        """Show or hide the background (``inspect``) jobs."""
+        self._show_background = show
+        for job in self._jobs.values():
+            row = self._row(job)
+            if row is not None:
+                self.setRowHidden(row, job.kind in BACKGROUND_KINDS and not show)
+
+    def visible_jobs(self) -> list[Job]:
+        """The jobs whose rows are shown (for the tests and the status bar)."""
+        shown = []
+        for job in self._jobs.values():
+            row = self._row(job)
+            if row is not None and not self.isRowHidden(row):
+                shown.append(job)
+        return shown
+
+    # -------------------------------------------------------------- row widgets
 
     @staticmethod
     def _progress_cell() -> QWidget:
         """A bar of fixed height, centred in the row (a bare cell widget would fill all of it)."""
         cell = QWidget()
         cell.setObjectName("jobCell")  # transparent, so the row colour shows through
+        cell.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         layout = QHBoxLayout(cell)
         layout.setContentsMargins(6, 0, 6, 0)
         bar = QProgressBar()
         bar.setFixedHeight(BAR_HEIGHT)
+        bar.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(bar, 1, Qt.AlignmentFlag.AlignVCenter)
         cell.setProperty("bar", bar)
@@ -285,13 +519,19 @@ class JobTable(QTableWidget):
         return bar
 
     def status_text(self, row: int) -> str:
-        """The status text of ``row`` (what the bar used to carry as its format)."""
+        """The message next to the state chip of ``row`` (progress, or the error's first line)."""
         item = self.item(row, STATUS_COL)
         return item.text() if item else ""
+
+    def state_text(self, row: int) -> str:
+        """The state chip's word for ``row``: queued, running, done, failed or cancelled."""
+        item = self.item(row, STATUS_COL)
+        return str(item.data(STATE_ROLE)) if item else ""
 
     def _buttons(self, job: Job) -> QWidget:
         box = QWidget()
         box.setObjectName("jobCell")
+        box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         layout = QHBoxLayout(box)
         layout.setContentsMargins(2, 2, 2, 2)
         cancel = QPushButton("Cancel")
@@ -300,10 +540,14 @@ class JobTable(QTableWidget):
         folder = QPushButton("Open folder")
         folder.setVisible(False)
         folder.clicked.connect(lambda: self._open_folder(job))
-        layout.addWidget(cancel)
-        layout.addWidget(folder)
+        details = QPushButton("Details")
+        details.setVisible(False)
+        details.clicked.connect(lambda: self.show_details(job))
+        for button in (cancel, folder, details):
+            layout.addWidget(button)
         box.setProperty("cancel", cancel)
         box.setProperty("folder", folder)
+        box.setProperty("details", details)
         return box
 
     @staticmethod
@@ -311,20 +555,27 @@ class JobTable(QTableWidget):
         if job.output_dir is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(job.output_dir)))
 
+    def show_details(self, job: Job) -> JobDetails:
+        """Open (or refresh and raise) the non-modal details window of ``job``."""
+        window = self._details.get(job.id)
+        if window is None:
+            window = JobDetails(job)
+            self._details[job.id] = window
+        else:
+            window.show_job(job)
+        window.show()
+        window.raise_()
+        return window
+
+    # ---------------------------------------------------------------- updating
+
     def _update(self, job: Job) -> None:
-        row = self._rows.get(job.id)
+        row = self._row(job)
         if row is None:
             return
         bar = self.progress_bar(row)
         state = job.state
-        first_error_line = job.error.splitlines()[0] if job.error else ""
-        text = {
-            JobState.QUEUED: "queued",
-            JobState.CANCELLED: "cancelled",
-            JobState.DONE: "done",
-            JobState.FAILED: f"failed: {first_error_line}",
-            JobState.RUNNING: job.message or "working...",
-        }[state]
+        message = state_message(job)
         if state is JobState.RUNNING and job.percent is None and not self._reduce():
             bar.setRange(0, 0)  # animated "busy" bar
             bar.setTextVisible(False)
@@ -332,13 +583,59 @@ class JobTable(QTableWidget):
             bar.setRange(0, 100)
             bar.setValue(job.percent or (100 if state is JobState.DONE else 0))
             bar.setTextVisible(job.percent is not None or state is JobState.DONE)
-        bar.setToolTip(job.error or text)
+        bar.setToolTip(job.error or message or state.value)
         status = self.item(row, STATUS_COL)
         if status is not None:
-            status.setText(text)
-            status.setToolTip(job.error or text)
+            status.setText(message)
+            status.setData(STATE_ROLE, state.value)
+            status.setToolTip(job.error or message or state.value)
+        clock = self.item(row, TIME_COL)
+        if clock is not None:
+            clock.setText(time_text(job))
         buttons = self.cellWidget(row, BUTTON_COL)
         assert buttons is not None
         cancel, folder = buttons.property("cancel"), buttons.property("folder")
+        details = buttons.property("details")
         cancel.setVisible(not state.finished)
         folder.setVisible(state is JobState.DONE and job.output_dir is not None)
+        details.setVisible(state is JobState.FAILED)
+        if state is JobState.RUNNING and not self._clock.isActive():
+            self._clock.start()
+        elif not any(j.state is JobState.RUNNING for j in self._jobs.values()):
+            self._clock.stop()
+        window = self._details.get(job.id)
+        if window is not None:
+            window.show_job(job)
+
+    def _tick(self) -> None:
+        """Once a second: refresh the elapsed time / ETA of running jobs."""
+        for job in self._jobs.values():
+            if job.state is JobState.RUNNING:
+                row = self._row(job)
+                item = self.item(row, TIME_COL) if row is not None else None
+                if item is not None:
+                    item.setText(time_text(job))
+
+
+class JobsPanel(QWidget):
+    """The jobs dock's content: a small header (filters, Clear finished) above the table."""
+
+    def __init__(self, manager: JobManager, reduce_motion: Callable[[], bool]) -> None:
+        super().__init__()
+        self.table = JobTable(manager, reduce_motion)
+        self.background = QCheckBox("Show background tasks")
+        self.background.setToolTip("Thumbnails and cache checks (hidden by default)")
+        self.clear_button = QPushButton("Clear finished")
+        self.clear_button.setObjectName("flat")
+        self.background.toggled.connect(self.table.set_show_background)
+        self.clear_button.clicked.connect(self.table.clear_finished)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(self.background)
+        head.addStretch(1)
+        head.addWidget(self.clear_button)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(head)
+        layout.addWidget(self.table, 1)

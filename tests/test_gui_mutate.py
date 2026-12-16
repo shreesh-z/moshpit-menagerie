@@ -189,5 +189,5 @@ def test_describe_summarises_steps() -> None:
     from moshpit_menagerie.core.recipe import Recipe, Step
 
     recipe = Recipe(0, [Step("bloom", {"repeats": 3, "regions": [[1, 2]], "clip": ""})])
-    assert describe(recipe) == "bloom: repeats=3"
+    assert describe(recipe) == "Bloom: repeats=3"
     assert describe(Recipe(0, [Step("bloom", {}) for _ in range(6)])).endswith("\n...")

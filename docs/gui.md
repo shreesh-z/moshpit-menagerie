@@ -8,9 +8,9 @@
 | Area | What it does |
 |---|---|
 | **Media** (left) | Drop videos in, or Ctrl+O. Each clip has a thumbnail and two badges: `proxy ✓/✗` and `full ✓/✗` say whether its glitch-ready MPEG-4 version is already cached. Double-click loads a clip; items can be dragged onto a "source" or "clip_b" field. |
-| **Player** (centre) | mpv embedded in the window. **A** = the original proxy, **B** = the moshed preview; `B` flips between them at the same position. Frame-step with ← / →. **Show partner clip** (`P`) switches the viewer to the second clip a mode borrows from (see below). Portrait phone clips (stored landscape with a rotation flag) open upright and portrait. |
-| **Timeline** (under the player) | One tick per frame of the video being shown: tall yellow = I-frame, cyan = P-frame. Drag to make a region, drag a region's edge to resize it, right-click to delete, click to seek. Regions belong to the selected step. |
-| **Recipe** (right) | Mode picker (Classic / Vector / Transfer / Random), the step list, and a parameter form generated from the mode's declared ranges. Hover a mode for its docstring (what it looks like, why it happens, parameters). |
+| **Player** (centre) | mpv embedded in the window. A segmented control switches between **Original** (the proxy), **Moshed** (the latest preview) and **Partner**; `B` flips Original/Moshed at the same position, `P` shows or hides the partner. Frame-step with ← / →. **Partner** (`P`) switches the viewer to the second clip a mode borrows from (see below). Portrait phone clips (stored landscape with a rotation flag) open upright and portrait. |
+| **Timeline** (under the player) | One tick per frame of the video being shown: tall = I-frame, short = P-frame. Drag to make a region, drag a region's edge to resize it, right-click to delete, click to seek. Regions belong to the selected step. |
+| **Recipe** (right) | **Add step** opens a searchable popup of modes grouped Classic / Vector / Transfer (group names in bold colour with a line between groups; search matches mode names only, best matches first) (display name plus a one-line "what it looks like"; vector and transfer modes are greyed out, with a tooltip, until ffedit is found); **Random** is a menu next to it (dice, Markov, logistic, predator-prey, mutate). The step list shows each step's number, name, its non-default parameters and a region badge; drag rows to reorder, press Delete to remove, right-click for Duplicate / Move / Reset parameters / Remove, or use the small icon buttons above the list. Below it, the selected step's parameters (header, description, a reset button on every changed value, units where the Doc gives one) and a collapsible **Output** section (partner clip, seed with a dice button, codec with friendly names, quality slider where right = better, and the output file with **Change...**). **Render full** is pinned at the bottom with the output file name under it; **Copy as CLI command** is in the Recipe menu and the ⋯ menu. The whole panel scrolls as one region. |
 | **Jobs** (bottom) | Every slow task with progress, Cancel and "Open folder". The pool is `min(cores // 2, 4)` wide (at least 2). |
 | **Status line** | Always visible. Problems appear here (red) and in the job row, never in a modal dialog. |
 
@@ -27,7 +27,7 @@ with its `.recipe.toml`, and never overwrites an earlier render.
 Some modes (`cross_mosh`, `splice_swap`, `transfer`, `flow_transfer`, `flow_warp`) need a second
 clip. The **Partner clip** drop-down fills those empty parameters when you add the step (or pick
 a partner while the step is selected); the step's own `clip_b` / `source` field always wins. The
-partner's 480p proxy is prepared in a background job, and **Show partner clip** (`P`) in the
+partner's 480p proxy is prepared in a background job, and **Partner** (`P`) in the
 viewer switches to it at the same position; the button then reads *Show main clip*. The A/B
 button (`B`) returns to the main clip, and a newly finished preview leaves the partner view. The
 timeline shows the partner's frame structure while it is on screen.
@@ -39,7 +39,7 @@ timeline shows the partner's frame structure while it is on screen.
   buttons; a *partner clip* (drop-down) enables the modes that need a second clip.
 - Without ffglitch the randomizers only offer classic modes, and say so in the status line.
 - **M** opens the Mutate view: four mutants of the current recipe, previewed side by side. *Adopt*
-  (or press 1-4) makes one the current recipe and the parent of four new mutants; *Mutate again*
+  (or press 1-4, or Enter on the selected card) makes one the current recipe and the parent of four new mutants; *Mutate again*
   re-rolls from the same parent. (The mpv windows swallow mouse clicks, so adopting is a button or
   a key, not a click on the video.)
 
@@ -68,15 +68,25 @@ Plain-letter shortcuts do not fire while you are typing in a field.
 Controls are at least 36-48 px tall, keyboard focus is drawn with a thick ring, I-frames are
 taller as well as differently coloured, regions can also be typed (`1.5:3, 6:8`), nothing blocks
 the window while work runs, and **Reduce motion** (View menu or Settings) turns the busy bars into
-plain text and stops mutant previews from autoplaying. Two themes: **loud** (default) and **calm**,
-switchable at runtime; both are plain QSS files (`gui/theme.qss`, `gui/theme_calm.qss`).
+plain text and stops mutant previews from autoplaying. One theme today, **calm**; the engine supports more
+(see below). It is generated from one QSS template (`gui/theme.qss.tmpl`) and a
+`Palette` of named colour roles per theme (`gui/theme.py`), so they cannot drift apart. The
+timeline and other painted widgets read the same palette. Design rules: 1 px borders, a 2 px
+focus ring, one primary button, flat/ghost buttons for toolbars, a
+4/8/12/16/24 px spacing scale. The app font is the system default at the theme's size.
 
 ## Settings
 
-A normal window (not a dialog). ffglitch folder with live ✓/✗ for `ffgac`, `ffedit` and `fflive`
-(using the same lookup the CLI uses), GPU backend and device, cache folder with a two-click
-*Clear cache*, theme and reduce motion. It writes the same `config.toml` as
-`moshpit-menagerie config set`.
+A non-modal dialog (work goes on while it is open) with a sidebar of pages: **Appearance** (theme,
+reduce motion), **ffglitch** (folder with live ✓/✗ for `ffgac`, `ffedit` and `fflive`, using the same lookup
+the CLI uses; when something is missing it shows a link to ffglitch.org and the
+`moshpit-menagerie config set ffglitch_dir ...` command), **GPU** (backend, device, and the list of detected
+devices) and **Cache** (folder, policy, limits, a two-click *Clear cache*). Long paths are shortened in the
+middle (the full text is in the tooltip and selectable), so the page never needs a sideways scrollbar.
+Buttons: **Save** writes the same `config.toml` as `moshpit-menagerie config set`; **Restore defaults**
+fills the form with the defaults (nothing is written until Save); **Close** (or Esc) leaves without saving,
+and puts a live-previewed theme / reduce-motion change back. Reopening shows what is saved. The ffglitch
+indicator in the status bar opens the ffglitch page.
 
 ## Cache cleanup
 
@@ -113,3 +123,74 @@ command line: `moshpit-menagerie cache size | clear [--yes] | prune [--max-gb N]
 - If python-mpv or libmpv cannot be loaded, the GUI still runs with a stand-in that tracks position
   and says why video is missing (also used by the tests: `MOSHPIT_MENAGERIE_NO_MPV=1`).
 - Vector and transfer modes need ffglitch (Settings shows what is found).
+
+## Toolbar, icons and the clock
+
+A toolbar under the menu bar (View > Main toolbar hides it) holds Open video, Open recipe, Save
+recipe | Roll dice, Mutate | Settings; Render stays the primary button in the recipe panel.
+Icons are bundled [Lucide](https://lucide.dev) SVGs (ISC licence, `gui/icons/LICENSE`) tinted
+with the theme's colours (`gui/icons.py`). The clock under the player shows the time and, below
+it, the frame number (`frame 40 / 100`) in a fixed-width font. Every tooltip that names a
+shortcut matches the real action (the old A/B tooltip said Tab; the key is `B`).
+
+## Empty states, timeline and media bin
+
+- **Empty video area:** until a clip is loaded the player shows an icon, "Drop a video here or press
+  Ctrl+O" and an Open button (and "Preparing <clip>..." while the first proxy is built). Drops work
+  on this page; the video itself is a native mpv window that cannot accept drops, so once a clip is
+  loaded drop onto the media bin instead.
+- **Timeline:** a time ruler (labels and ticks chosen from the width), a playhead with a handle on
+  top, region edges with grab bars, a hover label (`00:02.00 · frame 50 · P-frame`), and a legend of
+  swatch chips (shape + colour + name). With the strip focused, Home / End jump to the start / end.
+- **Media bin:** one tile per clip: 16:9 thumbnail, name (elided in the middle), `4.0 s · 480x270 ·
+  25 fps`, `Proxy` / `Full` chips (check icon = prepared, dash = built when first needed) and
+  SOURCE / PARTNER tags on the clips in use. Enter loads; Delete (or right-click > Remove from bin)
+  removes a clip from the bin only, never from disk; the menu also has Use as partner and Reveal in
+  file manager. An empty bin shows a dashed "Drop videos here" zone.
+
+## Jobs, Log and the status bar
+
+- **Jobs dock:** shows what you started (render, preview, mutant, random, save, prepare, partner);
+  thumbnail and cache checks ("inspect") are hidden unless **Show background tasks** is ticked. A
+  new preview replaces the finished ones, **Clear finished** empties the table (running jobs stay).
+  Each row has a progress bar, a state chip (`queued`, `running`, `done`, `failed`, `cancelled`, always a
+  word), the elapsed time, `~0:30 left` once the percentage is known, and Cancel / Open folder.
+  A failed job gets **Details**: a non-modal window with the whole error and the command that
+  failed, selectable, with Copy.
+- **Log dock** (tabbed with Jobs; View > Jobs / Log toggle them): every command the runner executes
+  (`run: ffmpeg ...`) and the warnings, last 2000 lines.
+- **Status bar:** the message on the left (plain info messages fall back to "Ready." after about 6 s;
+  errors and results stay until the next action); on the right `ffglitch found/missing` (click:
+  Settings), the GPU backend in use (`CUDA · RTX 4070 Laptop GPU`, `CPU`...) and the number of running jobs
+  with a mini progress bar. At 1280x720 (1080p at 1.5x) the window still fits: the dock tabs replace
+  the dock title bars and several minimum sizes were trimmed.
+
+## Undo, title, layout, recent files and Help
+
+- **Undo / redo** (Edit menu, Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y): add, remove, move, duplicate and reorder steps,
+  parameter and region edits, seed / codec / quality, dice and other randomizer results, an adopted mutant and
+  an opened recipe each take one step. A slider drag (edits of one parameter in quick succession) is
+  one step. The preview follows every undo. Opening a different clip starts a new history.
+- **Window title:** `<clip> — <recipe file or "unsaved recipe">* — Moshpit Menagerie`; the `*` shows edits that
+  are not in the saved recipe (saving, or undoing back to the saved state, clears it).
+- **Layout:** the window size and position, the splitter sizes and the dock layout (Jobs / Log, toolbar) are
+  remembered in `$XDG_STATE_HOME/moshpit-menagerie/ui_state.json` (default `~/.local/state/...`); a
+  damaged file is ignored. File > Open recent video / Open recent recipe list the last 10 (missing files
+  disappear).
+- **Help:** Documentation (F1, opens the docs on GitHub), Keyboard shortcuts (Ctrl+/, a non-modal list
+  generated from the registered actions each time it opens, so it cannot go stale), Run diagnostics (the
+  `doctor` checks as selectable text, with Copy) and About (version, GPL-3.0-or-later, link to the source
+  and to ffglitch.org, which is a separate project).
+- **Plain keys in fields:** Space, B, P, R, D, M and the arrow keys are window shortcuts, but typing or
+  navigating in a text box, number box, drop-down or list never triggers them (a focused button still
+  presses with Space).
+
+## The Mutate view
+
+The header shows the round and the parent seed. Each card has a number chip (1-4), its preview and
+**only what changed from the parent** (`1  Bloom: repeats 30 → 41`, a swapped mode `2  Stutter → Pulse`,
+a new `seed`). The card under the mouse has a light border; the keyboard-selected card (Left / Right, or
+click) has an accent border and the only primary **Adopt** button. Enter adopts the selected card.
+
+The quit dialog is now a headline plus at most two short sentences; what "Remember my cache choice"
+does is in its tooltip.

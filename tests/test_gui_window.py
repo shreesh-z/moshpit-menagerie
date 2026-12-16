@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QMouseEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
@@ -290,7 +291,7 @@ def test_apply_recipe_replaces_everything_and_loads_the_clip(
         "stutter",
     ]
     assert (window.seed, window.codec, window.quality) == (77, "hevc", 17)
-    assert window.seed_box.value() == 77 and window.codec_box.currentText() == "hevc"
+    assert window.seed_box.value() == 77 and window.output.codec() == "hevc"
     previewed(window, qtbot)
     assert len(window.timeline.types) == 112
 
@@ -471,15 +472,29 @@ def test_save_and_load_recipe_roundtrip(
 # ------------------------------------------------------------ appearance and settings
 
 
+def test_toolbar_has_the_main_actions_and_can_be_hidden(window: MainWindow) -> None:
+    names = [a.text().replace("&", "") for a in window.toolbar.actions() if not a.isSeparator()]
+    assert names == [
+        "Open video...",
+        "Open recipe...",
+        "Save recipe...",
+        "Roll the dice",
+        "Mutate...",
+        "Settings...",
+    ]
+    assert all(not a.icon().isNull() for a in window.toolbar.actions() if not a.isSeparator())
+    assert "(Ctrl+O)" in window.open_action.toolTip() and "(D)" in window.dice_action.toolTip()
+    toggle = window.toolbar.toggleViewAction()
+    toggle.trigger()
+    assert window.toolbar.isHidden()
+    toggle.trigger()
+    assert not window.toolbar.isHidden()
+
+
 def test_theme_menu_reduce_motion_and_settings_window(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
-    from moshpit_menagerie.gui import theme
 
     actions = {a.text().replace("&", ""): a for a in window.actions()}
-    actions["Calm theme"].trigger()
-    app = QApplication.instance()
-    assert app.styleSheet() == theme.stylesheet("calm") and cfg.load_config().theme == "calm"  # type: ignore[union-attr]
-    actions["Loud theme"].trigger()
-    assert app.styleSheet() == theme.stylesheet("loud")  # type: ignore[union-attr]
+    assert "Calm theme" not in actions  # a single theme needs no menu entry
     actions["Reduce motion"].trigger()
     assert window.prefs.reduce_motion and cfg.load_config().reduce_motion == "true"
     assert not window.settings.isVisible()
@@ -552,9 +567,265 @@ def test_partner_clip_is_prepared_and_can_be_shown(
     qtbot.waitUntil(lambda: window.player.partner is not None, timeout=LONG)
     assert window.player.partner_btn.isEnabled()
     window.player.toggle_partner()
-    assert window.player.view() == "P" and "partner" in window.player.caption.text().lower()
+    assert window.player.view() == "P" and window.player.partner_btn.isChecked()
     window.partner_box.setCurrentIndex(0)  # the step still names its own partner
     assert window.effective_partner() == clip_b.resolve()
     window.remove_step()
     qtbot.waitUntil(lambda: window.player.partner is None, timeout=LONG)
     assert window.player.view() != "P"
+
+
+# ------------------------------------------------------------- recipe panel (phase C)
+
+
+def test_step_rows_show_names_summaries_and_regions(
+    window: MainWindow, clip_a: Path, qtbot
+) -> None:  # type: ignore[no-untyped-def]
+    from moshpit_menagerie.gui.step_list import NAME_ROLE, REGIONS_ROLE, SUMMARY_ROLE
+
+    load(window, qtbot, clip_a)
+    window.add_step("hold_and_bleed")
+    item = window.step_list.item(0)
+    assert (
+        item.data(NAME_ROLE) == "Hold and bleed" and item.data(SUMMARY_ROLE) == "default settings"
+    )
+    window.form._fields["burst_len"].spin.setValue(7)  # type: ignore[attr-defined]
+    window.on_timeline_regions([(0.5, 1.5), (2.0, 3.0)])
+    item = window.step_list.item(0)
+    assert "burst len 7" in item.data(SUMMARY_ROLE) and item.data(REGIONS_ROLE) == 2
+
+
+def test_duplicate_reorder_delete_and_context_actions(
+    window: MainWindow, clip_a: Path, qtbot
+) -> None:  # type: ignore[no-untyped-def]
+    load(window, qtbot, clip_a)
+    for mode in ("bloom", "stutter", "pulse"):
+        window.add_step(mode)
+    window.step_list.setCurrentRow(0)
+    window.form._fields["repeats"].spin.setValue(9)  # type: ignore[attr-defined]
+    window.duplicate_step()
+    assert [s.mode for s in window.steps] == ["bloom", "bloom", "stutter", "pulse"]
+    assert (
+        window.steps[1].params == window.steps[0].params and window.steps[1] is not window.steps[0]
+    )
+    assert window.step_list.currentRow() == 1
+    window.reorder_steps([0, 2, 1, 3])  # what a drag of "stutter" up one row reports
+    assert [s.mode for s in window.steps] == ["bloom", "stutter", "bloom", "pulse"]
+    window.reorder_steps([0, 0, 1])  # stale/invalid: ignored, list resynced
+    assert len(window.steps) == 4 and window.step_list.count() == 4
+    window.step_list.setCurrentRow(3)
+    QTest.keyClick(window.step_list, Qt.Key.Key_Delete)  # Delete removes the selected step
+    assert [s.mode for s in window.steps] == ["bloom", "stutter", "bloom"]
+    window.step_list.resetRequested.emit()  # "Reset parameters" from the context menu
+    assert not window.up_button.isEnabled() or window.step_list.currentRow() > 0
+
+
+def test_a_real_drag_reorders_the_steps(window: MainWindow, clip_a: Path, qtbot) -> None:  # type: ignore[no-untyped-def]
+    load(window, qtbot, clip_a)
+    for mode in ("bloom", "stutter", "pulse"):
+        window.add_step(mode)
+    from moshpit_menagerie.gui.step_list import ORIGINAL_ROLE
+
+    view = window.step_list
+    item = view.takeItem(2)  # drop "pulse" at the top, as an InternalMove does
+    view.insertItem(0, item)
+    view.model().rowsMoved.emit(view.rootIndex(), 2, 2, view.rootIndex(), 0)
+    qtbot.waitUntil(lambda: [s.mode for s in window.steps][0] == "pulse", timeout=3000)
+    assert [view.item(i).data(ORIGINAL_ROLE) for i in range(3)] == [0, 1, 2]  # renumbered
+
+
+def test_form_reset_buttons_appear_only_for_changed_parameters(
+    window: MainWindow, clip_a: Path, qtbot
+) -> None:  # type: ignore[no-untyped-def]
+    load(window, qtbot, clip_a)
+    window.add_step("bloom")
+    qtbot.wait(50)  # the form's rows are shown by a queued call
+    form = window.form
+    assert "Bloom parameters" in form.title.text() and form.description.text().endswith(".")
+    assert not any(b.isVisibleTo(form) for b in form._resets.values())
+    form._fields["repeats"].spin.setValue(12)  # type: ignore[attr-defined]
+    assert form._resets["repeats"].isVisibleTo(form) and not form._resets["spacing"].isVisibleTo(
+        form
+    )
+    form._resets["repeats"].click()
+    assert form.values()["repeats"] == 30 and not form._resets["repeats"].isVisibleTo(form)
+    assert window.steps[0].params["repeats"] == 30
+    form._fields["spacing"].spin.setValue(4)  # type: ignore[attr-defined]
+    form.reset_button.click()  # "Reset all" in the header
+    assert form.values()["spacing"] == 1
+
+
+def test_units_are_shown_only_when_the_doc_gives_one(window: MainWindow) -> None:
+    from moshpit_menagerie.gui.param_form import unit_suffix
+    from moshpit_menagerie.modes.base import get_mode, param_specs
+
+    specs = {s.name: s for s in param_specs(get_mode("pulse").Params)}
+    assert unit_suffix(specs["bpm"]) == " BPM"
+    assert unit_suffix(specs["depth"]) in ("", " frames")
+
+
+def test_output_section_codec_labels_quality_and_output_file(
+    window: MainWindow, clip_a: Path, qtbot, tmp_path
+) -> None:  # type: ignore[no-untyped-def]
+    out = window.output
+    assert out.codec_box.itemText(0) == "H.264 (MP4)" and out.codec_box.itemData(0) == "h264"
+    out.codec_box.setCurrentIndex(out.codec_box.findData("ffv1"))
+    assert window.codec == "ffv1"
+    quality = window.quality_box
+    quality.slider.setValue(quality.slider.maximum())  # far right = better = lowest CQ
+    assert window.quality == 0
+    captions = [label.text() for label in quality.findChildren(type(quality.value_label))]
+    assert "smaller file" in captions and "better quality" in captions
+    quality.setValue(30)
+    assert window.quality == 30 and quality.slider.value() == 21
+    out.set_expanded(False)
+    assert out.body.isHidden()
+    out.set_expanded(True)
+    load(window, qtbot, clip_a)
+    assert window.output.output_edit.text().endswith(".mkv")  # ffv1 -> mkv
+    assert window.output_name.text().startswith("→ ") and window.output_name.text().endswith(".mkv")
+    chosen = tmp_path / "mine.mp4"
+    window.output_override = chosen
+    window._refresh_output()
+    assert window.default_output() == chosen and window.output_name.text() == "→ mine.mp4"
+    assert str(chosen) in window.output.output_edit.text()
+
+
+def test_overflow_menu_lists_recipe_actions(window: MainWindow) -> None:
+    menu = window.overflow.menu()
+    assert menu is not None
+    names = [a.text().replace("&", "") for a in menu.actions()]
+    assert names == ["Copy as CLI command", "Open recipe...", "Save recipe..."]
+
+
+def test_removing_the_partner_from_the_bin_resets_the_partner_box(
+    window: MainWindow, clip_a: Path, clip_b: Path, qtbot
+) -> None:  # type: ignore[no-untyped-def]
+    load(window, qtbot, clip_a)
+    window.media.add_file(clip_b)
+    window.use_as_partner(clip_b.resolve())  # the bin's context-menu action
+    assert window.partner_box.currentData() == str(clip_b.resolve())
+    assert window.media.role_of(clip_b.resolve()) == "PARTNER"
+    assert window.media.role_of(clip_a.resolve()) == "SOURCE"
+    window.media.remove_file(clip_b.resolve())
+    assert window.partner_box.currentData() == ""
+    assert [window.partner_box.itemText(i) for i in range(window.partner_box.count())] == [
+        "(none)",
+        clip_a.name,
+    ]
+    assert window.effective_partner() is None
+
+
+def test_empty_state_open_button_and_preparing_message(
+    window: MainWindow, clip_a: Path, qtbot
+) -> None:  # type: ignore[no-untyped-def]
+    assert window.player.stack.currentIndex() == 0
+    window.open_file(clip_a)
+    assert "Preparing" in window.player.empty.title.text()
+    qtbot.waitUntil(lambda: window.plain_video is not None, timeout=LONG)
+    assert window.player.stack.currentIndex() == 1
+
+
+def test_removing_the_loaded_clip_empties_the_player_and_timeline(
+    window: MainWindow, clip_a: Path, qtbot
+) -> None:  # type: ignore[no-untyped-def]
+    load(window, qtbot, clip_a)
+    window.add_step("bloom")
+    previewed(window, qtbot)
+    assert window.player.stack.currentIndex() == 1 and len(window.timeline.types) == 130
+    window.media.remove_file(clip_a.resolve())
+    assert window.source is None and window.plain_video is None and window.preview_result is None
+    assert window.player.stack.currentIndex() == 0 and not window.player.original_btn.isEnabled()
+    assert window.player.a is None and window.player.b is None
+    assert len(window.timeline.types) == 0 and window.timeline.duration == 0
+    assert window.output_name.text() == "" and not window._debounce.isActive()
+    assert [s.mode for s in window.steps] == ["bloom"]  # the recipe is kept
+    window.render_full()  # no clip: a message, not a crash
+    assert window.status_label.property("kind") == "error"
+    load(window, qtbot, clip_a)  # the same clip can come back
+    assert window.player.stack.currentIndex() == 1
+
+
+# --------------------------------------------------- phase E: docks, status bar, log
+
+
+def test_jobs_and_log_are_tabbed_docks_with_view_toggles(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
+    assert window.tabifiedDockWidgets(window.jobs_dock) == [window.log_dock]
+    view = next(a.menu() for a in window.menuBar().actions() if a.text() == "&View")
+    texts = [a.text() for a in view.actions()]
+    assert "Jobs" in texts and "Log" in texts
+    toggle = window.jobs_dock.toggleViewAction()
+    assert toggle.isCheckable() and toggle.isChecked()  # the Jobs tab is the visible one
+    window.jobs_dock.hide()
+    assert not toggle.isChecked()
+    toggle.trigger()  # View > Jobs brings it back
+    assert toggle.isChecked() and not window.jobs_dock.isHidden()
+
+
+def test_log_panel_shows_runner_commands_and_is_capped(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
+    import logging
+
+    from moshpit_menagerie.gui.log_panel import MAX_LINES
+
+    logging.getLogger("moshpit_menagerie.core.runner").info("run: ffmpeg -i in.mp4 out.mp4")
+    qtbot.waitUntil(
+        lambda: "run: ffmpeg -i in.mp4 out.mp4" in window.log_panel.toPlainText(), timeout=3000
+    )
+    for i in range(MAX_LINES + 50):
+        logging.getLogger("moshpit_menagerie.test").info("line %d", i)
+    qtbot.waitUntil(
+        lambda: f"line {MAX_LINES + 49}" in window.log_panel.toPlainText(), timeout=5000
+    )
+    assert window.log_panel.blockCount() <= MAX_LINES
+    window.log_panel.detach()
+    logging.getLogger("moshpit_menagerie.test").info("after detach")
+    qtbot.wait(50)
+    assert "after detach" not in window.log_panel.toPlainText()
+
+
+def test_info_messages_revert_to_ready_but_errors_stay(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
+    window._status_timer.setInterval(40)
+    window.set_status("Something happened.", "info")
+    assert window.status_label.text() == "Something happened."
+    qtbot.waitUntil(lambda: window.status_label.text() == "Ready.", timeout=3000)
+    window.set_status("It broke.", "error")
+    qtbot.wait(150)
+    assert (
+        window.status_label.text() == "It broke."
+        and window.status_label.property("kind") == "error"
+    )
+    window.set_status("Done.", "ok")
+    qtbot.wait(150)
+    assert window.status_label.text() == "Done."
+
+
+def test_status_bar_indicators(window: MainWindow, qtbot, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from moshpit_menagerie.core.hw import GpuDevice, HwProfile
+    from moshpit_menagerie.gui.status_widgets import gpu_label
+
+    assert gpu_label(HwProfile(backend="cpu")) == "CPU"
+    cuda = HwProfile(
+        backend="cuda", devices=(GpuDevice("nvidia", "0", "NVIDIA GeForce RTX 4070 Laptop GPU"),)
+    )
+    assert gpu_label(cuda) == "CUDA · RTX 4070 Laptop GPU"
+    assert gpu_label(HwProfile(backend="vaapi")) == "VAAPI"
+    qtbot.waitUntil(lambda: window.gpu_indicator.text() != "GPU: checking...", timeout=20000)
+    assert window.gpu_indicator.text().startswith("GPU: ")  # cfg gpu_backend=cpu in this fixture
+    assert window.gpu_indicator.text() == "GPU: CPU"
+    assert window.tool_indicator.text() in ("ffglitch found", "ffglitch missing")
+    window.tool_indicator.click()
+    assert window.settings.isVisible()  # clicking the indicator opens Settings
+    ind = window.jobs_indicator
+    ind.set_state(0, None, reduce_motion=False)
+    assert ind.label.text() == "No jobs running" and ind.bar.isHidden()
+    ind.set_state(2, None, reduce_motion=False)
+    assert (
+        ind.label.text() == "2 jobs running" and not ind.bar.isHidden() and ind.bar.maximum() == 0
+    )
+    ind.set_state(1, 40, reduce_motion=True)
+    assert ind.label.text() == "1 job running" and (ind.bar.maximum(), ind.bar.value()) == (100, 40)
+
+
+def test_hidden_background_jobs_do_not_count_as_work_at_exit(window: MainWindow, qtbot) -> None:  # type: ignore[no-untyped-def]
+    qtbot.waitUntil(lambda: not window.jobs.active(), timeout=20000)
+    assert window.work_done() == ()  # the GPU detection job is not "work"

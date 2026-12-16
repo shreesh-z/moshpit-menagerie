@@ -14,6 +14,7 @@ on every edit and the window debounces that into a preview render.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
@@ -31,9 +32,13 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
+from moshpit_menagerie.gui.icons import set_icon
+from moshpit_menagerie.gui.naming import display_name, looks_like
 from moshpit_menagerie.modes.base import ParamError, ParamSpec, get_mode, param_specs
 
 SLIDER_STEPS = 1000
@@ -42,6 +47,22 @@ SLIDER_STEPS = 1000
 def humanize(name: str) -> str:
     """``mask_x0`` -> ``Mask x0``."""
     return name.replace("_", " ").capitalize()
+
+
+def unit_suffix(spec: ParamSpec) -> str:
+    """A unit for the value box when the Doc text makes it unambiguous (else '').
+
+    ``bpm`` -> `` BPM``; "seconds" in the Doc -> `` s``; Docs that start with "frames" /
+    "P-frames" count frames -> `` frames``.
+    """
+    doc = spec.doc.lower()
+    if spec.name == "bpm":
+        return " BPM"
+    if re.search(r"\bseconds?\b", doc):
+        return " s"
+    if re.match(r"(normal |p-|extra )?frames?\b", doc):
+        return " frames"
+    return ""
 
 
 def format_regions(regions: list[list[float]] | tuple[tuple[float, float], ...]) -> str:
@@ -73,6 +94,7 @@ class NumberField(QWidget):
 
     def __init__(self, spec: ParamSpec) -> None:
         super().__init__()
+        self.setObjectName("plain")
         assert spec.range is not None
         self.is_int = spec.type is int
         self.lo, self.hi = spec.range.lo, spec.range.hi
@@ -96,6 +118,7 @@ class NumberField(QWidget):
         layout.addWidget(self.spin)
         self.slider.valueChanged.connect(self._from_slider)
         self.spin.valueChanged.connect(self._from_spin)
+        self.spin.setSuffix(unit_suffix(spec))
         self.set_value(spec.default if spec.default is not None else self.lo)
 
     def value(self) -> int | float:
@@ -134,6 +157,7 @@ class FileField(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("plain")
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("drop a file here, or Browse...")
         browse = QPushButton("Browse...")
@@ -176,14 +200,45 @@ class ParamForm(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self._layout = QFormLayout(self)
-        self._layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.setObjectName("plain")
+        self.title = QLabel("")
+        self.title.setObjectName("heading")
+        self.reset_button = QPushButton("Reset all")
+        self.reset_button.setObjectName("flat")
+        set_icon(self.reset_button, "rotate-ccw")
+        self.reset_button.setToolTip("Put every parameter of this step back to its default")
+        self.reset_button.clicked.connect(self.reset)
+        self.description = QLabel("")
+        self.description.setObjectName("caption")
+        self.description.setWordWrap(True)
+        self.header = QWidget()
+        self.header.setObjectName("plain")
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(self.title, 1)
+        head.addWidget(self.reset_button)
+        hbox = QVBoxLayout(self.header)
+        hbox.setContentsMargins(0, 0, 0, 0)
+        hbox.setSpacing(2)
+        hbox.addLayout(head)
+        hbox.addWidget(self.description)
+        form = QWidget()
+        form.setObjectName("plain")
+        self._layout = QFormLayout(form)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.header)
+        outer.addWidget(form)
         self._fields: dict[str, QWidget] = {}
         self._specs: dict[str, ParamSpec] = {}
+        self._resets: dict[str, QToolButton] = {}
         self._regions_error = self._new_error_label()
         self.mode_name = ""
         self._last_regions: list[list[float]] = []
+        self.changed.connect(self._refresh_resets)
         self.show_empty()
 
     @staticmethod
@@ -199,7 +254,11 @@ class ParamForm(QWidget):
         """Rebuild the form for ``mode_name`` and fill in ``values`` (defaults if omitted)."""
         self.clear()
         self.mode_name = mode_name
-        for spec in param_specs(get_mode(mode_name).Params):
+        mode = get_mode(mode_name)
+        self.title.setText(f"{display_name(mode_name)} parameters")
+        self.description.setText(looks_like(mode))
+        self.header.setVisible(True)
+        for spec in param_specs(mode.Params):
             widget = self._make_field(spec)
             self._fields[spec.name] = widget
             self._specs[spec.name] = spec
@@ -207,9 +266,53 @@ class ParamForm(QWidget):
             label.setToolTip(spec.doc)
             widget.setToolTip(spec.doc)
             label.setBuddy(widget)
-            self._layout.addRow(label, widget)
+            self._layout.addRow(label, self._with_reset(spec.name, widget))
         self._layout.addRow("", self._regions_error)
         self.set_values(values or {})
+
+    def _with_reset(self, name: str, widget: QWidget) -> QWidget:
+        """The field plus a small "back to default" button (visible only when it differs)."""
+        button = QToolButton()
+        button.setObjectName("miniReset")
+        set_icon(button, "rotate-ccw")
+        button.setToolTip("Reset to the default")
+        button.setAccessibleName(f"Reset {humanize(name)}")
+        policy = button.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)  # the column does not jump when it appears
+        button.setSizePolicy(policy)
+        button.clicked.connect(lambda _c=False, n=name: self._reset_one(n))
+        self._resets[name] = button
+        row = QWidget()
+        row.setObjectName("plain")
+        box = QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(widget, 1)
+        box.addWidget(button)
+        return row
+
+    def _is_default(self, name: str) -> bool:
+        spec = self._specs[name]
+        current = self._read(name, self._fields[name])
+        if name == "regions":
+            return not current
+        if isinstance(current, float) and isinstance(spec.default, int | float):
+            return abs(current - float(spec.default)) < 1e-9
+        return bool(
+            current == spec.default or (spec.default in ("", None) and current in ("", None))
+        )
+
+    def _refresh_resets(self) -> None:
+        for name, button in self._resets.items():
+            button.setVisible(not self._is_default(name))
+
+    def _reset_one(self, name: str) -> None:
+        """Put one parameter back to its default (and tell the window)."""
+        values = self.values()
+        values[name] = self._specs[name].default
+        self.set_values(values)
+        if name == "regions":
+            self.regionsEdited.emit([])
+        self.changed.emit()
 
     def _make_field(self, spec: ParamSpec) -> QWidget:
         if spec.name == "regions":
@@ -284,6 +387,7 @@ class ParamForm(QWidget):
                 widget.setText("" if value is None else str(value))  # type: ignore[attr-defined]
             widget.blockSignals(False)
         self._regions_error.setText("")
+        self._refresh_resets()
 
     def set_regions(self, regions: list[list[float]]) -> None:
         """Update just the regions (from the timeline); emits ``changed``."""
@@ -307,12 +411,14 @@ class ParamForm(QWidget):
         self._regions_error = self._new_error_label()
         self._fields.clear()
         self._specs.clear()
+        self._resets.clear()
         self.mode_name = ""
 
     def show_empty(self) -> None:
         """Clear the form and say why it is empty (no step selected)."""
         self.clear()
-        hint = QLabel("Add a step above, or select one in the list, to edit its parameters.")
+        self.header.setVisible(False)
+        hint = QLabel("Add a step, or select one in the list, to edit its parameters.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         self._layout.addRow(hint)
