@@ -85,6 +85,12 @@ class JobContext:
         self.cancel = job.cancel
         self._report = report
 
+    def set_progress(self, percent: int | None, message: str) -> None:
+        """Report progress that does not come from ffmpeg (for example "3 of 20 examples")."""
+        self.job.percent = percent
+        self.job.message = message
+        self._report(self.job)
+
     def on_progress(self, block: dict[str, str]) -> None:
         """ffmpeg ``-progress`` callback: ``frame=N`` becomes a percentage if the total is known."""
         frame = block.get("frame", "")
@@ -261,7 +267,7 @@ class JobManager(QObject):
             callback(job)
 
 
-BACKGROUND_KINDS = frozenset({"inspect"})  # thumbnails and cache checks: noise unless asked for
+BACKGROUND_KINDS = frozenset({"inspect", "gallery"})  # thumbnails, cache checks, example renders
 COLUMNS = ("Job", "Progress", "Status", "Time", "")
 PROGRESS_COL, STATUS_COL, TIME_COL, BUTTON_COL = 1, 2, 3, 4
 BAR_HEIGHT = 16

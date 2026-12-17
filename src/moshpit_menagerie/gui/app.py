@@ -57,6 +57,7 @@ from moshpit_menagerie.core.probe import probe
 from moshpit_menagerie.core.recipe import Recipe, RecipeError, Step
 from moshpit_menagerie.core.runner import RunnerError
 from moshpit_menagerie.gui.cache_exit import ExitPrompts, apply_exit, ask_exit
+from moshpit_menagerie.gui.gallery_seed import GallerySeeder
 from moshpit_menagerie.gui.help_windows import (
     DOCS_URL,
     AboutWindow,
@@ -92,6 +93,7 @@ from moshpit_menagerie.gui.theme import PALETTES, SPACE_M, SPACE_S, Prefs
 from moshpit_menagerie.gui.timeline import Timeline
 from moshpit_menagerie.gui.ui_state import UiState
 from moshpit_menagerie.gui.undo import RecipeState, StateCommand, changed_keys
+from moshpit_menagerie.gui.welcome import WelcomeWindow, should_show_on_start
 from moshpit_menagerie.modes import random as rnd
 from moshpit_menagerie.modes.base import ParamError, get_mode, param_specs
 from moshpit_menagerie.modes.random.sampling import candidate_modes
@@ -137,6 +139,7 @@ class MainWindow(QMainWindow):
         self._committed = RecipeState()  # the last state the undo stack knows about
         self._restoring = False  # True while an undo/redo is putting a state back
         self._help_windows: dict[str, Any] = {}
+        self.gallery_seeder = GallerySeeder(self.jobs)  # renders the examples once asked to
         self.output_override: Path | None = None  # set by "Change..."; else default_output()
         self.duration = 0.0
         self.frame_count: int | None = None
@@ -458,6 +461,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar(view)
 
         help_menu = bar.addMenu("&Help")
+        self._action(help_menu, "&Examples and tutorial", self.show_examples)
         self._action(help_menu, "&Documentation", self.open_docs, "F1")
         self._action(help_menu, "&Keyboard shortcuts", self.show_shortcuts, "Ctrl+/")
         self._action(help_menu, "Run &diagnostics...", self.run_diagnostics)
@@ -499,6 +503,11 @@ class MainWindow(QMainWindow):
 
     def show_shortcuts(self) -> None:
         self._show_window("shortcuts", lambda: ShortcutsWindow(self.actions()))
+
+    def show_examples(self) -> None:
+        """Open the welcome window and (once per session) render its example videos."""
+        self._show_window("examples", lambda: WelcomeWindow(self.ui_state, self.gallery_seeder))
+        self.gallery_seeder.start()
 
     def show_about(self) -> None:
         self._show_window("about", AboutWindow)
@@ -1536,6 +1545,8 @@ class MainWindow(QMainWindow):
         if self.mutate_view is not None:
             self.mutate_view.close()
         self.settings.close()
+        for help_window in self._help_windows.values():
+            help_window.close()  # a lingering top-level window would keep the app running
         summary = apply_exit(answer)  # after the jobs and mpv let go
         if summary:
             log.info(summary)
@@ -1574,6 +1585,8 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow(prefs)
     window.show()
     _trim_cache_at_start(window)
+    if should_show_on_start(window.ui_state):
+        window.show_examples()
     for name in args[1:]:
         if Path(name).is_file():
             window.open_file(Path(name))

@@ -326,6 +326,7 @@ def test_help_menu_exists_with_the_expected_entries(window: MainWindow) -> None:
     assert list(menus) == ["File", "Edit", "Playback", "Recipe", "View", "Help"]
     names = [a.text().replace("&", "") for a in menus["Help"].actions() if not a.isSeparator()]
     assert names == [
+        "Examples and tutorial",
         "Documentation",
         "Keyboard shortcuts",
         "Run diagnostics...",

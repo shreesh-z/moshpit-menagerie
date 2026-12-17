@@ -203,3 +203,23 @@ click) has an accent border and the only primary **Adopt** button. Enter adopts 
 
 The quit dialog is now a headline plus at most two short sentences; what "Remember my cache choice"
 does is in its tooltip.
+
+## Examples and tutorial window
+
+The first time you start the GUI (and on every start until you tick **Do not show on
+startup**) a window opens with a short tutorial page, followed by one page per effect: its
+name, what it looks like, and a looping example video made from the two sample clips that ship
+with the program. **Next** and **Back** (or the Right and Left keys) move through the pages.
+Effects that take a second clip say so. **Help > Examples and tutorial** opens the window at any
+time, whatever the checkbox says.
+
+The videos are not shipped; they are rendered by your own copy of the program, in the
+background (a hidden job of kind `gallery`), one effect at a time, the first time the window
+opens. A page whose video is not ready says "Rendering this example" and fills in when it is.
+The files are kept in `$XDG_DATA_HOME/moshpit-menagerie/gallery/` (about 16 MB), with a
+`manifest.json` recording what each was made from. Later sessions reuse them and only render
+again what changed (a different clip, parameters, ffmpeg version). The vector and transfer
+effects need ffglitch's `ffedit`; without it their pages say so. Deleting the folder is safe: it
+is rebuilt the next time the window opens. The same renders (`core/gallery.py`) build the docs
+gallery through `scripts/gallery.py`. The choice is stored as `welcome_hidden` in
+`ui_state.json`.

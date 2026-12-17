@@ -22,67 +22,19 @@ import argparse
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
 
-from moshpit_menagerie.core import pipeline, tools
-from moshpit_menagerie.core.recipe import Step
-from moshpit_menagerie.core.runner import RunnerError, run
+from moshpit_menagerie.core import tools
+from moshpit_menagerie.core.gallery import (
+    CLIP_A,
+    CLIP_B,
+    WIDTH,
+    make_clip,
+    needs_ffedit,
+    render_mode,
+    to_webm,
+)
+from moshpit_menagerie.core.runner import RunnerError
 from moshpit_menagerie.modes.base import Mode, all_modes
-
-
-def clip_size(width: int) -> str:
-    """16:9 size for a generated clip, height rounded to a multiple of 16 (512 -> 512x288)."""
-    return f"{width}x{round(width * 9 / 16 / 16) * 16}"
-
-
-SECONDS = 5
-WIDTH = 512  # default width of the WebM files (the native clip size: no downscale)
-
-# What to show for each mode: strong enough to see in a 5 s loop, from its declared ranges.
-SHOWCASE: dict[str, dict[str, Any]] = {
-    "melt": {"gop": 20},
-    "bloom": {"frame_index": 30, "repeats": 45},
-    "hold_and_bleed": {"hold_len": 20, "burst_len": 25, "play_len": 20, "cycles": 2},
-    "pulse": {"bpm": 150.0, "division": 2, "swing": 0.2, "depth": 6},
-    "stutter": {"window": 8, "swap_prob": 0.9},
-    "splice_swap": {"p_mix": 0.5},
-    "vortex": {"type": "rotation", "strength": 8.0},
-    "noise_flow": {"amplitude": 10.0, "scale": 3.0},
-    "drift": {"dx": 6.0, "dy": -2.0},
-    "viscous": {"window": 20},
-    "inertia": {"beta": 0.95},
-    "mirror": {"symmetry": "quad"},
-    "quantize": {"n_dirs": 4, "mag_step": 8.0},
-    "sink_rise": {"axis": "both", "scale": 3.0},
-    "transfer": {"weight": 1.0, "gain": 2.0},
-    "flow_transfer": {"weight": 1.0, "gain": 2.0},
-    "flow_warp": {"strength": 1.5, "feedback": 0.93},
-}
-PARTNER_PARAMS = {"cross_mosh": "clip_b", "splice_swap": "clip_b", "transfer": "source",
-                  "flow_transfer": "source", "flow_warp": "source"}  # fmt: skip
-
-CLIP_A = "128+60*sin(X/9+T*3)*cos(Y/7-T*2)+40*sin((X+Y)/23+T)"
-CLIP_B = "128+70*sin((X-T*60)/11)*cos((Y+T*40)/13)"
-
-
-def make_clip(path: Path, luma: str, chroma_phase: str, width: int = WIDTH) -> Path:
-    """A moving, textured clip (``geq`` expressions) written as H.264."""
-    ffmpeg = tools.require_tool("ffmpeg")
-    source = (
-        f"nullsrc=s={clip_size(width)}:r=25:d={SECONDS},geq=lum='{luma}':"
-        f"cb=128+50*sin(X/31+T+{chroma_phase}):cr=128+50*cos(Y/29-T+{chroma_phase})"
-    )
-    run([ffmpeg.path, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", source,
-         "-an", "-pix_fmt", "yuv420p", path])  # fmt: skip
-    return path
-
-
-def to_webm(source: Path, dest: Path, width: int = WIDTH) -> None:
-    """Looping-friendly VP9 (no audio), scaled to ``width`` pixels."""
-    ffmpeg = tools.require_tool("ffmpeg")
-    run([ffmpeg.path, "-hide_banner", "-v", "error", "-y", "-i", source, "-an",
-         "-vf", f"scale={width}:-2", "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "36",
-         "-deadline", "good", "-cpu-used", "4", dest])  # fmt: skip
 
 
 def pick_clip(explicit: Path | None, default: Path) -> Path | None:
@@ -92,23 +44,6 @@ def pick_clip(explicit: Path | None, default: Path) -> Path | None:
             raise SystemExit(f"clip not found: {explicit}")
         return explicit
     return default if default.is_file() else None
-
-
-def params_for(mode: Mode, partner: Path) -> dict[str, Any]:
-    """Default parameters, the showcase overrides, and the partner clip where one is needed."""
-    params = mode.Params().to_dict() | SHOWCASE.get(mode.name, {})
-    if mode.name in PARTNER_PARAMS:
-        params[PARTNER_PARAMS[mode.name]] = str(partner)
-    return params
-
-
-def render_mode(
-    mode: Mode, clip: Path, partner: Path, work: Path, out: Path, width: int = WIDTH
-) -> None:
-    recipe = pipeline.make_recipe(clip, [Step(mode.name, params_for(mode, partner))], seed=1)
-    video = work / f"{mode.name}.mp4"
-    pipeline.execute(recipe, video)
-    to_webm(video, out / f"{mode.name}.webm", width)
 
 
 def index_page(rendered: list[Mode]) -> str:
@@ -160,11 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         for mode in all_modes():
             if args.only and mode.name not in args.only:
                 continue
-            if (
-                mode.category in ("vector", "transfer")
-                and mode.name != "flow_warp"
-                and not have_ffedit
-            ):
+            if needs_ffedit(mode) and not have_ffedit:
                 print(f"skipped {mode.name}: ffedit not found (moshpit-menagerie doctor)")
                 continue
             try:

@@ -78,6 +78,16 @@ class UiState:
     def set_ints(self, key: str, values: list[int]) -> None:
         self.data[key] = [int(v) for v in values]
 
+    # --------------------------------------------------------------------- flags
+
+    def flag(self, key: str) -> bool:
+        """A remembered yes/no choice (False when never set)."""
+        return self.data.get(key) is True
+
+    def set_flag(self, key: str, value: bool) -> None:
+        self.data[key] = bool(value)
+        self.save()
+
     # ------------------------------------------------------------------- recents
 
     def recent(self, kind: str) -> list[Path]:

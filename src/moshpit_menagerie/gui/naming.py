@@ -12,6 +12,7 @@ import sys
 import textwrap
 from typing import Any
 
+from moshpit_menagerie.core.gallery import CATEGORY_ORDER
 from moshpit_menagerie.modes.base import Mode, param_specs
 
 # Names that say more than the snake_case key does (recipes and the CLI keep the real keys).
@@ -26,6 +27,11 @@ LIST_ORDER = ("transfer", "flow_transfer", "flow_warp")
 def list_position(mode_name: str) -> int:
     """Sort key for the chooser: modes in :data:`LIST_ORDER` first, in that order."""
     return LIST_ORDER.index(mode_name) if mode_name in LIST_ORDER else len(LIST_ORDER)
+
+
+def tutorial_order(modes: list[Mode]) -> list[Mode]:
+    """``modes`` grouped classic, vector, transfer, each group in chooser order."""
+    return sorted(modes, key=lambda m: (CATEGORY_ORDER.index(m.category), list_position(m.name)))
 
 
 def display_name(mode_name: str) -> str:
